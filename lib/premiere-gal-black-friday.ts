@@ -4,7 +4,7 @@ import type { PremiereGalPlanId } from "@/lib/premiere-gal-paddle-config";
 // Midnight on November 27 in Bangkok.
 export const BLACK_FRIDAY_START = Date.UTC(2026, 10, 26, 17);
 // Both live Paddle discounts expire at this time.
-export const BLACK_FRIDAY_END = Date.UTC(2026, 10, 30, 23, 59);
+export const BLACK_FRIDAY_END = Date.UTC(2026, 11, 4, 23, 59);
 const enabled = process.env.NEXT_PUBLIC_PREMIERE_GAL_BLACK_FRIDAY_ENABLED !== "false";
 
 export type BlackFridayPhase = "upcoming" | "active" | "inactive";
