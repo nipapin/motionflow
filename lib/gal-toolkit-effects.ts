@@ -104,6 +104,7 @@ function normalizePackBody(raw: string): {
 
 export type GalEffectsCatalog = {
   host: GalEffectsHost;
+  catalog_key: string;
   pack_name: string;
   version: string;
   etag: string;
@@ -198,14 +199,17 @@ export async function getGalEffectsAssetStream(
   key: string,
   rangeHeader: string | null,
   host: GalEffectsHost = "PR",
+  canStreamAudio?: (path: string) => boolean,
 ): Promise<GalEffectsMediaObject | null> {
   const prefix = galEffectsAssetsPrefix(host);
-  const audioPrefix = `${galEffectsPrefix(host)}/Assets/`;
-  if (!key.startsWith(prefix) &&
-      !(key.startsWith(audioPrefix) && AUDIO_EXTENSIONS.has(extname(key)))) return null;
+  const hostPrefix = `${galEffectsPrefix(host)}/`;
+  const ext = extname(key);
+  if (!key.startsWith(prefix) || !Object.hasOwn(MIME_BY_EXT, ext)) return null;
+  const audio = AUDIO_EXTENSIONS.has(ext);
 
   const client = getR2Client();
   for (const candidate of galAudioKeyCandidates(key, host)) {
+    if (audio && !canStreamAudio?.(candidate.slice(hostPrefix.length))) continue;
     try {
       const res = await client.send(
         new GetObjectCommand({
@@ -287,6 +291,7 @@ export async function loadGalEffectsCatalog(
 
   const data: GalEffectsCatalog = {
     host,
+    catalog_key: catalogKey,
     pack_name: packName,
     version,
     etag,
@@ -411,26 +416,35 @@ export type GalEffectsFileLink = {
 
 export type GalEffectsFileLinkResult =
   | { ok: true; data: GalEffectsFileLink }
-  | { ok: false; error: "NOT_FOUND" | "BAD_PATH" | "PRESIGN_FAILED" };
+  | { ok: false; error: "NOT_FOUND" | "BAD_PATH" | "FORBIDDEN" | "PRESIGN_FAILED" };
 
 /**
  * HeadObject + short-lived presigned GET for a file under `{hostPrefix}/`.
  */
 export async function getGalEffectsFilePresign(
   relPath: string,
-  host: GalEffectsHost = "PR",
+  host: GalEffectsHost,
+  resolveAllowedSource: (path: string) => string | null,
 ): Promise<GalEffectsFileLinkResult> {
   const requestedKey = resolveGalEffectsFileKey(relPath, host);
   if (!requestedKey) return { ok: false, error: "BAD_PATH" };
 
   const prefix = `${galEffectsPrefix(host)}/`;
+  const source = resolveAllowedSource(requestedKey.slice(prefix.length));
+  if (!source) return { ok: false, error: "FORBIDDEN" };
+  // Resolve legacy locations in a fixed order so callers cannot select a different
+  // object with the same logical source path by changing the requested root.
+  const candidates = [`Assets/${source}`, `Projects/${source}`, source];
+  if (AUDIO_EXTENSIONS.has(extname(source))) candidates.unshift(`Previews/${source}`);
   const bucket = galToolkitBucket();
   const client = getR2Client();
 
   let key = "";
   let etag = "";
   let size: number | null = null;
-  for (const candidate of galAudioKeyCandidates(requestedKey, host)) {
+  for (const relative of candidates) {
+    if (resolveAllowedSource(relative) !== source) continue;
+    const candidate = `${prefix}${relative}`;
     try {
       const head = await client.send(
         new HeadObjectCommand({ Bucket: bucket, Key: candidate }),

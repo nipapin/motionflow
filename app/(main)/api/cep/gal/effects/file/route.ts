@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveCepBearerUser } from "@/lib/cep-auth";
+import { galSourcePath, loadGalSourceRules, resolveGalPlan } from "@/lib/gal-effects-access";
 import { withDownloadActivity } from "@/lib/user-activity";
 import {
   getGalEffectsFilePresign,
@@ -11,8 +12,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/cep/gal/effects/file?host=PR|AE&path={rel under hostPrefix}
- * Returns a short-lived R2 presigned URL for a Gal Toolkit file
- * (projects, `_Assets`, etc.). Bearer required — not the public media proxy.
+ * Returns a short-lived R2 presigned URL for a catalog source allowed for the account.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -38,23 +38,28 @@ export async function GET(req: NextRequest) {
       resourceId: `${host}:${pathParam}`, resourceName: pathParam,
       source: "extension", deviceId: user.deviceId, details: { client: user.client, host },
     }, async (activity) => {
-      const result = await getGalEffectsFilePresign(pathParam, host);
+      const [rules, plan] = await Promise.all([
+        loadGalSourceRules(host, { fresh: true }), resolveGalPlan(user.id, host),
+      ]);
+      if (!rules) {
+        return NextResponse.json({ error: "CATALOG_UNAVAILABLE" }, {
+          status: 503, headers: { "Cache-Control": "private, no-store" },
+        });
+      }
+      const result = await getGalEffectsFilePresign(pathParam, host, path => {
+        const source = galSourcePath(path);
+        return source !== null && rules.get(source)?.has(plan) ? source : null;
+      });
       if (!result.ok) {
-        const status =
-          result.error === "BAD_PATH"
-            ? 400
-            : result.error === "PRESIGN_FAILED"
-              ? 500
-              : 404;
-        const message =
-          result.error === "BAD_PATH"
-            ? "Invalid path"
-            : result.error === "PRESIGN_FAILED"
-              ? "Could not create download URL"
-              : "File not found on R2";
+        const [status, message] = {
+          BAD_PATH: [400, "Invalid path"],
+          FORBIDDEN: [403, "This file is not available on your plan"],
+          PRESIGN_FAILED: [500, "Could not create download URL"],
+          NOT_FOUND: [404, "File not found on R2"],
+        }[result.error] as [number, string];
         return NextResponse.json(
           { error: result.error, message },
-          { status },
+          { status, headers: { "Cache-Control": "private, no-store" } },
         );
       }
 

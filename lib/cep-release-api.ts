@@ -131,7 +131,7 @@ export async function finalizeRelease(id: string, owner: string) {
       ContentType: "application/octet-stream", CacheControl: "public, max-age=31536000, immutable",
     }), requestOptions);
     const manifest = current?.version === receipt.version && current.sha256 === receipt.sha256
-      ? current : { ...buildLatestManifest(receipt), sha256: receipt.sha256 };
+      ? current : { ...buildLatestManifest({ ...receipt, packages: current?.packages }), sha256: receipt.sha256 };
     if (controller.signal.aborted || await redis.get(lockKey) !== lockId) throw new ReleaseError("Publication timed out; retry", 503);
     await client.send(new PutObjectCommand({
       Bucket: bucket, Key: pointerKey, Body: Buffer.from(JSON.stringify(manifest, null, 2)),

@@ -27,6 +27,7 @@ export type SpunkramLatestManifest = {
   channel?: SpunkramReleaseChannel;
   product?: CepReleaseProduct;
   sha256?: string;
+  packages?: Array<{ platform?: string; url: string; sha256?: string }>;
   ffmpeg: {
     win: string;
     mac: string;
@@ -93,6 +94,7 @@ export function buildLatestManifest(opts: {
   zxpKey?: string;
   channel?: SpunkramReleaseChannel;
   product?: CepReleaseProduct;
+  packages?: SpunkramLatestManifest["packages"];
 }): SpunkramLatestManifest {
   const product = opts.product ?? "spunkram";
   const version = opts.version.replace(/^v/i, "");
@@ -106,6 +108,7 @@ export function buildLatestManifest(opts: {
     channel,
     product,
     ffmpeg: defaultFfmpegUrls(),
+    ...(opts.packages ? { packages: opts.packages } : {}),
   };
 }
 
@@ -133,6 +136,8 @@ export async function publishCepProductZxp(opts: {
   const channel: SpunkramReleaseChannel =
     opts.channel ?? (/-beta/i.test(version) ? "beta" : "stable");
   const zxpKey = cepProductZxpKey(product, version);
+  const pointerKey = manifestPointerKey(product, channel);
+  const current = await readManifestKey(pointerKey);
 
   await client.send(
     new PutObjectCommand({
@@ -151,13 +156,14 @@ export async function publishCepProductZxp(opts: {
     zxpKey,
     channel,
     product,
+    packages: current?.packages,
   });
   manifest.sha256 = createHash("sha256").update(opts.zxpBody).digest("hex");
 
   await client.send(
     new PutObjectCommand({
       Bucket: bucket,
-      Key: manifestPointerKey(product, channel),
+      Key: pointerKey,
       Body: Buffer.from(JSON.stringify(manifest, null, 2), "utf8"),
       ContentType: "application/json; charset=utf-8",
       CacheControl: "public, max-age=60",

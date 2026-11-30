@@ -364,10 +364,10 @@ Panel: `buildPackTree(content)` for sidebar / search; apply + previews still nee
 
 Gal CEP browses Effects from private R2 bucket **`gal-toolkit-max`** (override with `R2_GAL_TOOLKIT_BUCKET`):
 
-| Host | JSON key | Manifest | Assets prefix |
+| Host | Catalog | Manifest | Assets prefix |
 |------|----------|----------|---------------|
-| `PR` (default) | `premiere-pro/Premiere Pro.json` | `premiere-pro/manifest.json` | `premiere-pro/Assets/` |
-| `AE` | `after-effects/After Effects.json` | `after-effects/manifest.json` | `after-effects/Assets/` |
+| `PR` (default) | `premiere-pro/*.gal` | `premiere-pro/manifest.json` | `premiere-pro/Assets/` |
+| `AE` | `after-effects/*.gal` | `after-effects/manifest.json` | `after-effects/Assets/` |
 
 ### Catalog
 
@@ -417,7 +417,7 @@ CEP syncs project dependencies in `Assets/_Assets` and `Fonts` on panel start; p
 
 Body: `{ "host": "PR", "paths": ["Assets/_Assets/foo.mp4"], "manifest_etag": "\"…\"" }`.
 
-The server validates canonical dependency/font paths against the current manifest and creates one temporary TAR.GZ with gzip level 1. Response: `{ id, size, format: "tar.gz", manifest_etag }`. A manifest change returns `409 MANIFEST_CHANGED`; no archive is issued. Numbered members `files/0`, `files/1`, etc. correspond to request path order and allow streaming large files without ZIP32 or filename limitations. Archive creation may take time; the CEP request allows up to 15 minutes, and the deployment's proxy timeout must accommodate this route.
+The server validates canonical dependency/font paths against the current manifest. Catalog sources and project files are excluded from startup archives. A successful request returns `{ id, size, format: "tar.gz", manifest_etag }`. A manifest change returns `409 MANIFEST_CHANGED`. Numbered members `files/0`, `files/1`, etc. correspond to request path order and allow streaming large files without ZIP32 or filename limitations. Archive creation may take time. The deployment's proxy timeout must accommodate it.
 
 `GET /api/cep/gal/effects/assets-archive?id={id}` streams the caller's archive with `Content-Type: application/gzip` and exact `Content-Length`. The panel shows byte progress from 0 to 100%, streams extraction into a private staging folder, installs contents, and atomically saves `gal-file-index.json`. It records a pending installation before live file replacements so an interrupted update is retried safely.
 
@@ -427,7 +427,9 @@ The server validates canonical dependency/font paths against the current manifes
 
 `GET /api/cep/gal/effects/file?host=PR|AE&path={rel under hostPrefix}`
 
-**Headers:** Bearer required. `path` examples: `Assets/Transitions/Bokeh/Bokeh.prproj`, `Assets/_Assets/…`.
+**Headers:** Bearer required. Example path `Assets/Transitions/Bokeh/Bokeh.prproj`.
+
+The server derives the current Premiere Gal plan from the account's active Max subscription or its legacy Toolkit purchase for the selected host. It authorizes the exact source against the host's current `.gal` before issuing the URL. Shared sources require the plan to be available for every item associated with the file. The `available` list overrides legacy `plan`; legacy `demo` grants Free access and missing rules default to Max. Unlisted sources are denied.
 
 **200**
 
@@ -444,15 +446,15 @@ The server validates canonical dependency/font paths against the current manifes
 
 CEP follows `url` **without** Authorization (strip auth on redirect). Compare `etag`/`size` to local `gal-file-index.json` and skip re-download when unchanged.
 
-**Errors:** `401 UNAUTHORIZED`, `400 MISSING_PARAMS` / `BAD_PATH`, `404 NOT_FOUND`, `500 PRESIGN_FAILED`.
+**Errors** include `401 UNAUTHORIZED`, `400 MISSING_PARAMS` / `BAD_PATH`, `403 FORBIDDEN`, `404 NOT_FOUND`, `500 PRESIGN_FAILED` and `503 CATALOG_UNAVAILABLE`.
 
 ### Media proxy (private bucket)
 
-`GET /api/cep/gal/effects/media/{…relative under Assets/}?host=PR|AE`
+`GET /api/cep/gal/effects/media/{…relative under Previews/}?host=PR|AE`
 
 - **No Bearer** — `<img>` / `<video>` cannot send Authorization (same as showcase-media).
 - Supports `Range` for video seek.
-- Scoped to `{host}/Assets/` only; pack JSON and project downloads stay gated.
+- Visual previews are served from `{host}/Previews/`. Full SFX audio is streamed publicly only when the source is available to Free in the catalog. Downloads for Toolkit and Max use the authenticated file endpoint.
 
 Public CDN bucket is **not** required while this proxy is used.
 

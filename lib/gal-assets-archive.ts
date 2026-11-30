@@ -11,6 +11,7 @@ import { pipeline } from "node:stream/promises";
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { TarArchive } from "archiver";
+import { galSourcePath, loadGalSourceRules } from "@/lib/gal-effects-access";
 import { normalizePackManifest } from "@/lib/packages-pack-diff";
 import {
   galEffectsPrefix,
@@ -83,6 +84,12 @@ export async function createGalAssetsArchive(opts: {
   }
   const paths = opts.paths as string[];
   if (paths.some(p => canonicalAssetPath(p) !== p || !allowed.has(p))) throw new GalArchiveError("BAD_PATHS", 400);
+  const rules = await loadGalSourceRules(opts.host, { fresh: true, manifest: manifest.data });
+  if (!rules) throw new GalArchiveError("CATALOG_UNAVAILABLE", 503);
+  if (paths.some(path => {
+    const source = galSourcePath(path);
+    return /\.(?:prproj|aepx?|mogrt|ffx)$/i.test(path) || (source !== null && rules.has(source));
+  })) throw new GalArchiveError("BAD_PATHS", 400);
 
   // One current full-install bundle is published ahead of time. Only clients
   // supporting direct URLs receive them; older clients keep the temporary API.
