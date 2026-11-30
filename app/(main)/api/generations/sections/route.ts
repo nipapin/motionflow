@@ -19,9 +19,8 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-/** @see https://replicate.com/anthropic/claude-4.5-haiku */
-const SECTIONS_MODEL =
-  "anthropic/claude-4.5-haiku:1ad171f62532e2099a3ed7d8d80327911f5f8d332e83cf4c8959da0be9a8bf3e" as const;
+/** @see https://replicate.com/google/gemini-3.5-flash */
+const SECTIONS_MODEL = "google/gemini-3.5-flash" as const;
 
 const MAX_CHUNKS = 500;
 /** Cap on transcript size fed to the model (cost / abuse bound after auth). */
@@ -210,11 +209,7 @@ export async function POST(req: NextRequest) {
       let output: unknown;
       try {
         output = await replicate.run(SECTIONS_MODEL, {
-          input: {
-            prompt,
-            system_prompt: SYSTEM_PROMPT,
-            max_tokens: 2048,
-          },
+          input: { prompt, system_instruction: SYSTEM_PROMPT, max_output_tokens: 2048 },
         });
       } catch (err) {
         console.error("[sections generation] replicate error:", err);

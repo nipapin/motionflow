@@ -39,11 +39,8 @@ export const maxDuration = 300;
 const CAPTIONS_MODEL =
   "elevenlabs/scribe-v2:5cd433d181bb49b09d24d61c770861b169253acf02e58865a39200c81e727676" as const;
 
-/** Claude model used for caption translation and JumpCut phrase analysis. */
-const HAIKU_MODEL =
-  "anthropic/claude-4.5-haiku:1ad171f62532e2099a3ed7d8d80327911f5f8d332e83cf4c8959da0be9a8bf3e" as const;
-
-const TRANSLATION_FALLBACK_MODEL = "google/gemini-3.5-flash" as const;
+/** Used for caption translation and JumpCut phrase analysis. */
+const GEMINI_MODEL = "google/gemini-3.5-flash" as const;
 
 const MP3_CONTENT_TYPES = new Set(["audio/mpeg", "audio/mp3"]);
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -316,7 +313,7 @@ async function translateChunks(
   replicate: Replicate,
   chunks: CaptionChunk[],
   languageName: string,
-  highlights = false,
+  highlights: boolean,
   signal?: AbortSignal,
 ): Promise<CaptionChunk[]> {
   const batches = translationBatches(chunks);
@@ -342,40 +339,19 @@ async function translateChunks(
 
   const controller = new AbortController();
   const batchSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  let useFallback = false;
-  const runModel = async (prompt: string) => {
+  const translateBatch = async (batch: CaptionChunk[]) => {
     batchSignal.throwIfAborted();
-    if (!useFallback) {
-      try {
-        return await replicate.run(HAIKU_MODEL, {
-          signal: batchSignal,
-          input: { system_prompt, prompt, max_tokens: MAX_TRANSLATION_OUTPUT_TOKENS },
-        });
-      } catch (error) {
-        batchSignal.throwIfAborted();
-        // Replicate can accept the prediction before its Anthropic credential is rejected.
-        if (!(error instanceof Error) || !/\b(?:authentication_error|invalid x-api-key)\b/i.test(error.message)) {
-          throw error;
-        }
-        if (!useFallback) {
-          console.warn("[captions generation] Haiku authentication failed, using Gemini for translation");
-          useFallback = true;
-        }
-      }
-    }
-    return replicate.run(TRANSLATION_FALLBACK_MODEL, {
+    const numbered = batch.map((chunk, i) => `${i}: ${chunk.text}`).join("\n");
+    const prompt = `Caption segments (one per line, "index: text"):\n\n${numbered}`;
+    const output = await replicate.run(GEMINI_MODEL, {
       signal: batchSignal,
       input: { system_instruction: system_prompt, prompt, max_output_tokens: MAX_TRANSLATION_OUTPUT_TOKENS },
     });
-  };
-  const translateBatch = async (batch: CaptionChunk[]) => {
-    const numbered = batch.map((chunk, i) => `${i}: ${chunk.text}`).join("\n");
-    const prompt = `Caption segments (one per line, "index: text"):\n\n${numbered}`;
-    return parseTranslatedChunks(batch, await runModel(prompt), highlights);
+    return parseTranslatedChunks(batch, output, highlights);
   };
 
   try {
-    // Resolve the provider on the first batch before starting parallel requests.
+    // Validate the first batch before starting parallel requests.
     const translated = await translateBatch(batches[0]);
     for (let i = 1; i < batches.length; i += MAX_CONCURRENT_TRANSLATION_BATCHES) {
       const wave = batches.slice(i, i + MAX_CONCURRENT_TRANSLATION_BATCHES);
@@ -651,7 +627,9 @@ export async function POST(req: NextRequest) {
       if (zoomFrequency) {
         try {
           zoomPhrases = await analyzeZoomPhrases(scribe.words || [], zoomFrequency as ZoomFrequency, async (system_prompt, prompt) => {
-            const output = await replicate.run(HAIKU_MODEL, { input: { system_prompt, prompt, max_tokens: 4096 } });
+            const output = await replicate.run(GEMINI_MODEL, {
+              input: { system_instruction: system_prompt, prompt, max_output_tokens: 4096 },
+            });
             return typeof output === "string" ? output : Array.isArray(output) ? output.map(String).join("") : String(output ?? "");
           });
         } catch (error) {
