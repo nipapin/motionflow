@@ -164,6 +164,11 @@ export async function userCanDownloadCaptionProject(
   if (typeof user.id !== "number") return false;
   if (brand === "odin") return false;
 
+  if (brand === "motionflow") {
+    return user.source === "cep-bearer" && user.cepClient === "motionflow-adobe" &&
+      (await hasActiveMotionflowSubscription(user.id) || await hasGenerations());
+  }
+
   if (user.source === "cep-bearer") {
     const cfg = getCepClientConfig(user.cepClient || "");
     if (!cfg) return false;

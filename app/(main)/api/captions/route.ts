@@ -8,6 +8,7 @@ import {
 import {
   buildCaptionsTree,
   createR2ObjectWebStream,
+  isCaptionsBrand,
   mimeForFilename,
   parseCaptionsBrand,
   parseProjectFileKind,
@@ -19,7 +20,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/captions?brand=gal|spunkram — JSON tree of categories → captions
+ * GET /api/captions?brand=motionflow — JSON tree of categories → captions
  * (preview CDN URLs only). Public — no auth (CEP catalog browsing).
  * Protected assets (mogrt/aep/definition) are never exposed as URLs.
  */
@@ -40,7 +41,7 @@ export async function GET(req: NextRequest) {
 /**
  * POST /api/captions — download style file with a matching account's subscription or AI generations.
  *
- * Body: `{ id: string, file?: "mogrt" | "aep" | "definition", brand?: "gal" | "spunkram" }`
+ * Body: `{ id: string, file?: "mogrt" | "aep" | "definition", brand?: CaptionsBrand }`
  * - CEP: matching author/brand plus an active subscription OR remaining generations
  * - Web session: caption catalog entitlement OR remaining Motionflow generations
  * - mogrt / aep → `{Pack}/{Pack}.mogrt|aep` (id = pack name or caption id); falls back to master.*
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest) {
   }
 
   const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  if (b.brand !== undefined && !["gal", "spunkram", "odin"].includes(String(b.brand))) {
+  if (b.brand !== undefined && !isCaptionsBrand(b.brand)) {
     return NextResponse.json({ error: "Invalid brand" }, { status: 400 });
   }
   const brand = parseCaptionsBrand(b.brand);
