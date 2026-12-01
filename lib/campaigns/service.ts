@@ -21,8 +21,16 @@ import type { Campaign, CampaignDraft } from "./shared";
 let schemaReady: Promise<void> | undefined;
 export function ensureCampaignTables() {
   if (!schemaReady) schemaReady = (async () => {
+    const pool = getPool();
     const sql = readFileSync(resolve(process.cwd(),"db/migrations/2026_10_08_admin_campaigns.sql"),"utf8");
-    for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await getPool().query(statement);
+    for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await pool.query(statement);
+    const [[accountEmail]] = await pool.query<RowDataPacket[]>(
+      "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='admin_campaign_recipients' AND COLUMN_NAME='account_email'",
+    );
+    if (accountEmail?.COLLATION_NAME !== "utf8mb4_bin") {
+      const migration = readFileSync(resolve(process.cwd(),"db/migrations/2026_12_01_campaign_recipient_email_collation.sql"),"utf8");
+      await pool.query(migration);
+    }
   })().catch(error => { schemaReady = undefined; throw error; });
   return schemaReady;
 }
@@ -122,7 +130,7 @@ export async function getCampaign(id:string, requestedPage = 1, includeSource = 
     }
     const pageSize = 100;
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
-    const [rows] = await conn.execute<DbRecipient[]>("SELECT id,email,account_email,first_name,last_name,user_id,created_user,action,base_at,expires_at,state,provider_id,last_error,plan_json FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id LIMIT ? OFFSET ?",[id,pageSize,(page-1)*pageSize]);
+    const [rows] = await conn.query<DbRecipient[]>("SELECT id,email,account_email,first_name,last_name,user_id,created_user,action,base_at,expires_at,state,provider_id,last_error,plan_json FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id LIMIT ? OFFSET ?",[id,pageSize,(page-1)*pageSize]);
     return {...campaign,config_json:undefined,recipients_source:includeSource ? campaign.recipients_source : "",recipients:rows.map(row => ({...row,plan_json:undefined,...(row.state === "pending" ? decode(row.plan_json) || {} : {})})),counts,total,page,pageSize,checked,skipped} as Campaign;
   });
 }
@@ -260,7 +268,7 @@ async function processEmailCampaign(conn:PoolConnection,campaign:Campaign) {
     throw new Error(`Mailgun receipt is uncertain for batch ${batch_key || "unknown"}. Check it in Mailgun before retrying to avoid duplicate emails.`);
   }
 
-  const [recipients] = await conn.execute<DbRecipient[]>(`SELECT id,email FROM admin_campaign_recipients
+  const [recipients] = await conn.query<DbRecipient[]>(`SELECT id,email FROM admin_campaign_recipients
     WHERE campaign_id=? AND state='pending' ORDER BY id LIMIT ?`,[campaign.id,EMAIL_CAMPAIGN_BATCH_SIZE]);
   if (!recipients.length) {
     await conn.execute("UPDATE admin_campaigns SET status='completed',last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[campaign.id]);
