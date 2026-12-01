@@ -29,6 +29,11 @@ export async function ensureAiUsageSchema(): Promise<void> {
       // Existing installations and concurrent server processes may already have the column.
       if ((error as { code?: string }).code !== "ER_DUP_FIELDNAME") throw error;
     }
+    await getPool().query(`CREATE TABLE IF NOT EXISTS ai_usage_tool_predictions (
+      prediction_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+      tool VARCHAR(64) NOT NULL, operation_id VARCHAR(128) NOT NULL,
+      KEY idx_operation (operation_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     await getPool().query(`CREATE TABLE IF NOT EXISTS ai_usage_sync_ranges (
       range_key CHAR(64) CHARACTER SET ascii PRIMARY KEY,
       next_cursor TEXT NULL, complete TINYINT NOT NULL DEFAULT 0,
@@ -48,7 +53,7 @@ function date(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? sqlDate(value) : null;
 }
 /** Store metadata only: prompts, output, API tokens and provider logs are excluded. */
-export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity): Promise<boolean> {
+export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity, context?: { tool: string; operationId: string }): Promise<boolean> {
   if (!raw || typeof raw !== "object") return false;
   const p = raw as Record<string, unknown>;
   if (typeof p.id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(p.id) ||
@@ -78,6 +83,11 @@ export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity): Pr
     user?.id == null ? null : `${user.source === "odin-bearer" ? "" : "mf:"}${user.id}`.slice(0, 191),
     user?.email?.trim().slice(0, 255) || null,
     user?.cepClient?.slice(0, 64) ?? null]);
+  if (user && context && /^[a-z0-9_-]{1,64}$/.test(context.tool) && /^[a-zA-Z0-9_-]{1,128}$/.test(context.operationId)) {
+    // First attribution wins; polling and provider sync must never split or relabel a run.
+    await getPool().execute(`INSERT IGNORE INTO ai_usage_tool_predictions (prediction_id, tool, operation_id) VALUES (?, ?, ?)`,
+      [p.id, context.tool, context.operationId]);
+  }
   await saveAiBillingMetrics(p.id, metrics);
   return true;
 }

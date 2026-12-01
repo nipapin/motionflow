@@ -192,7 +192,7 @@ export async function POST(req: NextRequest) {
                 { status: 503 },
             );
         }
-        const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user) });
+        const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user, "tts") });
 
         const body = (await req.json().catch(() => ({}))) as TtsBody;
 

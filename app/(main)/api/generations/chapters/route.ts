@@ -490,7 +490,7 @@ export async function POST(req: NextRequest) {
                   { status: 503 },
               );
           }
-          const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user) });
+          const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user, "chapters") });
 
           const rawChunks =
               body && Array.isArray((body as { chunks?: unknown }).chunks)

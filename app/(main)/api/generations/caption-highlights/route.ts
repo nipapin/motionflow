@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     return await withOdinAiOperation(req, auth.user, "caption_highlights", body, () => withGenerationActivity(auth.user, "caption_highlights", async () => {
       const replicateApiToken = getReplicateApiToken(auth.user);
       if (!replicateApiToken) return NextResponse.json({ error: "AI highlights are temporarily unavailable." }, { status: 503 });
-      const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(auth.user) });
+      const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(auth.user, "caption_highlights") });
       let segments: string[][] | undefined;
       let words: ReturnType<typeof validateHighlightWords> | undefined;
       let displaySegments: number[][] | undefined;

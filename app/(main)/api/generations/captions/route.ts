@@ -449,7 +449,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(access.user) });
+    const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(access.user, "captions") });
 
     return await withOdinAiOperation(req, access.user, "captions", form, () => withGenerationActivity(access.user, "captions", async () => {
 

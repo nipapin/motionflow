@@ -205,3 +205,30 @@ test("billable metrics retain only safe unit counts and preserve previously reco
   await saveAiBillingMetrics("p123", {image_output_count: -1, generic_output_count: 1.5});
   assert.equal(calls.length, 1);
 });
+
+test("one tool invocation links all chained predictions, separate runs have separate IDs", async () => {
+  const recorded = [];
+  const { trackedReplicateFetch } = loader({
+    "@/lib/ai-usage-store": { saveAiPrediction: async (_p, _user, context) => recorded.push(context) },
+    "@/lib/replicate-request-queue": { queuedReplicateFetch: async () => Response.json(prediction) },
+  })("@/lib/replicate-usage-fetch");
+  const first = trackedReplicateFetch({ id: 7 }, "captions");
+  await first("https://api.replicate.com/v1/predictions");
+  await first("https://api.replicate.com/v1/predictions/p123");
+  await trackedReplicateFetch({ id: 7 }, "captions")("https://api.replicate.com/v1/predictions");
+  assert.equal(recorded[0].tool, "captions");
+  assert.equal(recorded[0].operationId, recorded[1].operationId);
+  assert.notEqual(recorded[0].operationId, recorded[2].operationId);
+  await trackedReplicateFetch({ id: 7 }, "story_builder", "stable-job")("https://api.replicate.com/v1/predictions/p123");
+  assert.equal(recorded[3].operationId, "stable-job");
+});
+
+test("tool metadata is first-write-only and sync without context does not overwrite it", async () => {
+  const calls = [];
+  const store = loader({ "@/lib/db": { getPool: () => ({ query: async () => [], execute: async (sql, args) => { calls.push({ sql, args }); return [{}]; } }) } })("@/lib/ai-usage-store");
+  await store.saveAiPrediction(prediction, { id: 7 }, { tool: "captions", operationId: "run-1" });
+  assert.match(calls[1].sql, /INSERT IGNORE INTO ai_usage_tool_predictions/);
+  assert.deepEqual(Array.from(calls[1].args), ["p123", "captions", "run-1"]);
+  await store.saveAiPrediction(prediction);
+  assert.equal(calls.filter(call => call.sql.includes("ai_usage_tool_predictions")).length, 1);
+});
