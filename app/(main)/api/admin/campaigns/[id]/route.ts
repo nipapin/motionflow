@@ -7,7 +7,9 @@ export const dynamic="force-dynamic";
 type Context={params:Promise<{id:string}>};
 export async function GET(req:NextRequest,context:Context) {
   if (!await campaignAdmin(req)) return forbidden();
-  try { return NextResponse.json(await getCampaign((await context.params).id)); } catch(error) { return campaignError(error); }
+  const requestedPage = Number(req.nextUrl.searchParams.get("page") || 1);
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  try { return NextResponse.json(await getCampaign((await context.params).id,page,req.nextUrl.searchParams.get("source") !== "0")); } catch(error) { return campaignError(error); }
 }
 export async function PUT(req:NextRequest,context:Context) {
   const user=await campaignAdmin(req);

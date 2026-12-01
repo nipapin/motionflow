@@ -28,7 +28,7 @@ export function assertCampaignMailConfigured(provider: "resend" | "mailgun") {
 export class MailgunRequestError extends Error {
   constructor(message: string, readonly status: number, readonly definitelyRejected = false) { super(message); }
 }
-export async function mailgunRequest(path: string, form?: URLSearchParams) {
+export async function mailgunRequest(path: string, form?: URLSearchParams | FormData) {
   assertCampaignMailConfigured("mailgun");
   const host = (process.env.MAILGUN_ENDPOINT || "api.mailgun.net").replace(/^https?:\/\//, "").replace(/\/$/, "");
   if (!["api.mailgun.net", "api.eu.mailgun.net"].includes(host)) throw new Error("Choose the US or EU Mailgun API endpoint");
@@ -40,6 +40,48 @@ export async function mailgunRequest(path: string, form?: URLSearchParams) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new MailgunRequestError(`Mailgun: ${String(data.message || "Request failed").slice(0, 300)}`, response.status, response.status >= 400 && response.status < 500 && response.status !== 408);
   return data;
+}
+
+export function emailCampaignDelivery(siteOrigin: string): CampaignDelivery {
+  const hostname = new URL(siteOrigin).hostname;
+  const brand = hostname.startsWith("spunkram") ? "Spunkram" : hostname.startsWith("premieregal") ? "Premiere Gal" : "Motion Flow";
+  return { provider: "mailgun", from_email: campaignMailOptions().mailgun.addresses[0] || "", from_name: brand };
+}
+
+export async function sendEmailCampaignBatch({
+  from, template, siteOrigin, recipients, batchKey,
+}: {
+  from: string;
+  template: { subject: string; text: string; html: string };
+  siteOrigin: string;
+  recipients: string[];
+  batchKey: string;
+}) {
+  const hostname = new URL(siteOrigin).hostname;
+  const topic = hostname.startsWith("spunkram") ? "spunkram" : hostname.startsWith("premieregal") ? "premiere-gal" : "motion-flow";
+  const unsubscribe = "%tag_unsubscribe_url%";
+  const footer = `<p><a href="${unsubscribe}">Unsubscribe</a></p>`;
+  const html = template.html.includes(unsubscribe)
+    ? template.html
+    : /<\/body>/i.test(template.html)
+      ? template.html.replace(/<\/body>/i, `${footer}</body>`)
+      : template.html + footer;
+  const form = new FormData();
+  form.set("from", from);
+  form.set("subject", template.subject);
+  form.set("text", template.text.includes(unsubscribe) ? template.text : `${template.text}\n\nUnsubscribe: ${unsubscribe}`);
+  form.set("html", html);
+  form.set("o:tag", `${topic}-newsletter`);
+  form.set("o:tracking-unsubscribes", "yes");
+  form.set("v:unsubscribe", unsubscribe);
+  form.set("v:campaign_batch", batchKey);
+  // Mailgun uses recipient variables to give each copy its own To header.
+  form.set("recipient-variables", JSON.stringify(Object.fromEntries(recipients.map(email => [email, { email }]))));
+  for (const email of recipients) form.append("to", email);
+  const domain = process.env.MAILGUN_DOMAIN?.trim() || "";
+  const result = await mailgunRequest(`/${encodeURIComponent(domain)}/messages`, form);
+  if (!result.id) throw new Error("Mailgun did not confirm batch receipt");
+  return String(result.id);
 }
 
 export function campaignMailClient(provider: "resend" | "mailgun") {

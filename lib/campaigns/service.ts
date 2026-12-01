@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
-import { assertCampaignMailConfigured, campaignListMemberSubscribed, campaignMailClient, validateCampaignDelivery } from "./mail";
+import { assertCampaignMailConfigured, campaignListMemberSubscribed, campaignMailClient, emailCampaignDelivery, MailgunRequestError, sendEmailCampaignBatch, validateCampaignDelivery } from "./mail";
 import { getPool } from "@/lib/db";
 import { getDefaultPaddleEnvironment } from "@/lib/paddle-accounting-config";
 import { marketplaceItemsTable } from "@/lib/author/marketplace-table";
@@ -13,7 +13,8 @@ import { ensurePasswordResetTokensTable } from "@/lib/auth/password-reset";
 import { PREMIERE_GAL_PRICE_IDS } from "@/lib/premiere-gal-paddle-config";
 import { SPUNKRAM_LIBRARY_SUBSCRIPTION_PRICE_IDS, SPUNKRAM_AI_TOOLKIT_SUBSCRIPTION_PRICE_IDS, getSpunkramExtraGenPacks } from "@/lib/spunkram-paddle-config";
 import { getExtraGenPacks } from "@/lib/extra-generation-packs";
-import { parseRecipients, validateTemplate, renderCampaignEmail, skipsAccess } from "./core.mjs";
+import { parseRecipients, validateTemplate, validateEmailCampaignTemplate, renderCampaignEmail, skipsAccess } from "./core.mjs";
+import { EMAIL_CAMPAIGN_BATCH_SIZE, MAX_ACCESS_CAMPAIGN_RECIPIENTS, MAX_EMAIL_CAMPAIGN_RECIPIENTS, MAX_RECIPIENT_SOURCE_BYTES } from "./limits.mjs";
 import { decode, inspectRecipient, applyRecipient, sendRecipient } from "./engine.mjs";
 import type { Campaign, CampaignDraft } from "./shared";
 
@@ -104,21 +105,38 @@ export async function listCampaigns() {
   return rows;
 }
 
-export async function getCampaign(id:string): Promise<Campaign> {
+export async function getCampaign(id:string, requestedPage = 1, includeSource = true): Promise<Campaign> {
   return locked(id,async conn => {
     const campaign = await readCampaign(conn,id);
-    const [rows] = await conn.execute<DbRecipient[]>("SELECT id,email,account_email,first_name,last_name,user_id,created_user,action,base_at,expires_at,state,provider_id,last_error,plan_json FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id LIMIT 5000",[id]);
+    const [stats] = await conn.execute<RowDataPacket[]>(`SELECT state, COUNT(*) AS total,
+      SUM(action IS NOT NULL OR plan_json IS NOT NULL) AS checked,
+      SUM(state='skipped' OR COALESCE(action, JSON_UNQUOTE(JSON_EXTRACT(plan_json, '$.action'))) IN ('skip_lifetime','skip_owned_item','keep_existing')) AS skipped
+      FROM admin_campaign_recipients WHERE campaign_id=? GROUP BY state`,[id]);
     const counts:Record<string,number> = {};
-    for (const row of rows) counts[row.state] = (counts[row.state] || 0) + 1;
-    return {...campaign,config_json:undefined,recipients:rows.map(row => ({...row,plan_json:undefined,...(row.state === "pending" ? decode(row.plan_json) || {} : {})})),counts,total:rows.length} as Campaign;
+    let total = 0, checked = 0, skipped = 0;
+    for (const row of stats) {
+      counts[row.state] = Number(row.total);
+      total += Number(row.total);
+      checked += Number(row.checked);
+      skipped += Number(row.skipped);
+    }
+    const pageSize = 100;
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
+    const [rows] = await conn.execute<DbRecipient[]>("SELECT id,email,account_email,first_name,last_name,user_id,created_user,action,base_at,expires_at,state,provider_id,last_error,plan_json FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id LIMIT ? OFFSET ?",[id,pageSize,(page-1)*pageSize]);
+    return {...campaign,config_json:undefined,recipients_source:includeSource ? campaign.recipients_source : "",recipients:rows.map(row => ({...row,plan_json:undefined,...(row.state === "pending" ? decode(row.plan_json) || {} : {})})),counts,total,page,pageSize,checked,skipped} as Campaign;
   });
 }
 
 export async function saveCampaign(draft:CampaignDraft,adminId:number,id:string=randomUUID()) {
+  const emailOnly = draft.grant.kind === "email";
+  if (emailOnly && (draft.delivery?.provider === "resend" || draft.delivery?.mailing_list || draft.extension_template)) {
+    throw new Error("Email-only campaigns use Mailgun and a single message template");
+  }
   if (draft.delivery) validateCampaignDelivery(draft.delivery);
-  validateTemplate(draft.template);
+  if (!emailOnly) validateTemplate(draft.template);
   if (draft.extension_template) validateTemplate(draft.extension_template);
-  const parsed = parseRecipients(draft.recipients_source);
+  if (Buffer.byteLength(draft.recipients_source, "utf8") > MAX_RECIPIENT_SOURCE_BYTES) throw new Error("Recipient list must be at most 8 MB");
+  const parsed = parseRecipients(draft.recipients_source, emailOnly ? MAX_EMAIL_CAMPAIGN_RECIPIENTS : MAX_ACCESS_CAMPAIGN_RECIPIENTS, emailOnly);
   const services = await servicesFor(draft);
   const catalog = draft.grant.kind === "subscription" ? services.catalog(draft.grant.subscription,draft.grant.duration) : null;
   const config = {...draft,site_origin:new URL(draft.site_origin).origin,product_name:draft.grant.kind === "item" ? services.item!.name : catalog?.name || "Motion Flow",environment:catalog?.environment || null};
@@ -131,7 +149,13 @@ export async function saveCampaign(draft:CampaignDraft,adminId:number,id:string=
         await conn.execute("UPDATE admin_campaigns SET name=?,config_json=?,last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[draft.name,JSON.stringify(config),id]);
         await conn.execute("DELETE FROM admin_campaign_recipients WHERE campaign_id=?",[id]);
       } else await conn.execute("INSERT INTO admin_campaigns (id,name,config_json,created_by) VALUES (?,?,?,?)",[id,draft.name,JSON.stringify(config),adminId]);
-      for (const r of parsed.recipients) await conn.execute("INSERT INTO admin_campaign_recipients (campaign_id,email,account_email,first_name,last_name) VALUES (?,?,?,?,?)",[id,r.email,r.account_email,r.first_name,r.last_name]);
+      for (let start=0; start<parsed.recipients.length; start+=EMAIL_CAMPAIGN_BATCH_SIZE) {
+        const batch = parsed.recipients.slice(start,start+EMAIL_CAMPAIGN_BATCH_SIZE);
+        await conn.execute(
+          `INSERT INTO admin_campaign_recipients (campaign_id,email,account_email,first_name,last_name) VALUES ${batch.map(() => "(?,?,?,?,?)").join(",")}`,
+          batch.flatMap(r => [id,r.email,r.account_email,r.first_name,r.last_name]),
+        );
+      }
       await conn.commit();
       return {id,total:parsed.recipients.length,duplicates:parsed.duplicates};
     } catch (error) { await conn.rollback(); throw error; }
@@ -141,9 +165,16 @@ export async function saveCampaign(draft:CampaignDraft,adminId:number,id:string=
 export async function prepareCampaign(id:string) {
   return locked(id,async conn => {
     const campaign = await readCampaign(conn,id);
+    if (!["draft","preparing","prepared"].includes(campaign.status)) throw new Error("A launched campaign already has a fixed recipient list");
+    if (campaign.grant.kind === "email") {
+      validateEmailCampaignTemplate(campaign.template);
+      const [[first]] = await conn.execute<DbRecipient[]>("SELECT email FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id LIMIT 1",[id]);
+      if (!first) throw new Error("Recipient list is empty");
+      await conn.execute("UPDATE admin_campaigns SET status='prepared',last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[id]);
+      return {done:true,previews:[{kind:"email",email:first.email,...campaign.template}]};
+    }
     const services = await servicesFor(campaign);
     const [recipients] = await conn.execute<DbRecipient[]>("SELECT * FROM admin_campaign_recipients WHERE campaign_id=? ORDER BY id",[id]);
-    if (!["draft","preparing","prepared"].includes(campaign.status)) throw new Error("A launched campaign already has a fixed recipient list");
     if (campaign.status === "draft") await conn.execute("UPDATE admin_campaigns SET status='preparing',last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[id]);
     const unchecked = recipients.find(r => !r.plan_json || decode(r.plan_json)?.action === "keep_existing");
     if (unchecked) {
@@ -182,6 +213,10 @@ export async function prepareCampaign(id:string) {
 export async function processCampaign(id:string,action:"apply"|"send",adminId:number) {
   return locked(id,async conn => {
     const campaign = await readCampaign(conn,id);
+    if (campaign.grant.kind === "email") {
+      if (action !== "send") throw new Error("Email-only campaigns have no access grants");
+      return processEmailCampaign(conn,campaign);
+    }
     if (campaign.status === "draft") throw new Error("Check and preview the campaign before launching");
     if (action === "apply" && !["prepared","applying"].includes(campaign.status)) throw new Error("Complete campaign checks before issuing access");
     if (action === "send" && !["applied","sending","completed"].includes(campaign.status)) throw new Error("Finish issuing access before sending emails");
@@ -207,6 +242,53 @@ export async function processCampaign(id:string,action:"apply"|"send",adminId:nu
       throw error;
     }
   });
+}
+
+async function processEmailCampaign(conn:PoolConnection,campaign:Campaign) {
+  if (!["prepared","sending","completed"].includes(campaign.status)) throw new Error("Check and preview the campaign before sending");
+  if (campaign.status === "completed") return {done:true};
+  validateEmailCampaignTemplate(campaign.template);
+  assertCampaignMailConfigured("mailgun");
+  const delivery = campaign.delivery || emailCampaignDelivery(campaign.site_origin);
+  validateCampaignDelivery(delivery);
+
+  const [[uncertain]] = await conn.execute<DbRecipient[]>(
+    "SELECT outbox_json FROM admin_campaign_recipients WHERE campaign_id=? AND state='sending' LIMIT 1",[campaign.id],
+  );
+  if (uncertain) {
+    const {batch_key} = decode(uncertain.outbox_json) || {};
+    throw new Error(`Mailgun receipt is uncertain for batch ${batch_key || "unknown"}. Check it in Mailgun before retrying to avoid duplicate emails.`);
+  }
+
+  const [recipients] = await conn.execute<DbRecipient[]>(`SELECT id,email FROM admin_campaign_recipients
+    WHERE campaign_id=? AND state='pending' ORDER BY id LIMIT ?`,[campaign.id,EMAIL_CAMPAIGN_BATCH_SIZE]);
+  if (!recipients.length) {
+    await conn.execute("UPDATE admin_campaigns SET status='completed',last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[campaign.id]);
+    return {done:true};
+  }
+
+  const batchKey = `${campaign.id}/${recipients[0].id}-${recipients[recipients.length-1].id}`;
+  const ids = recipients.map(row => row.id);
+  const where = `id IN (${ids.map(() => "?").join(",")})`;
+  await conn.execute("UPDATE admin_campaigns SET status='sending',last_error=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?",[campaign.id]);
+  await conn.execute(`UPDATE admin_campaign_recipients SET state='sending',outbox_json=JSON_OBJECT('batch_key',?),mail_started_at=UTC_TIMESTAMP(),last_error=NULL WHERE ${where}`,[batchKey,...ids]);
+  try {
+    const providerId = await sendEmailCampaignBatch({
+      from:`${delivery.from_name} <${delivery.from_email}>`,
+      template:campaign.template,
+      siteOrigin:campaign.site_origin,
+      batchKey,
+      recipients:recipients.map(row => row.email),
+    });
+    await conn.execute(`UPDATE admin_campaign_recipients SET state='sent',provider_id=?,sent_at=UTC_TIMESTAMP(),outbox_json=NULL,last_error=NULL WHERE ${where}`,[providerId,...ids]);
+    return {done:false};
+  } catch (error) {
+    const rejected = error instanceof MailgunRequestError && error.definitelyRejected;
+    const message = (rejected ? error.message : `Mailgun receipt is uncertain for batch ${batchKey}. Check it in Mailgun before retrying.`).slice(0,500);
+    await conn.execute(`UPDATE admin_campaign_recipients SET last_error=?${rejected ? ",state='pending',outbox_json=NULL,mail_started_at=NULL" : ""} WHERE ${where} AND state='sending'`,[message,...ids]);
+    await conn.execute("UPDATE admin_campaigns SET last_error=?,updated_at=UTC_TIMESTAMP() WHERE id=?",[message,campaign.id]);
+    throw new Error(message);
+  }
 }
 
 export async function returnCampaignToDraft(id:string) {
