@@ -25,11 +25,11 @@ function poolConfigKey(): string {
   ].join("|");
 }
 
-function isTransientDbError(err: unknown): boolean {
+export function isTransientDbError(err: unknown): err is { code: string } {
   const code =
     err && typeof err === "object" && "code" in err
-      ? String((err as { code: unknown }).code)
-      : "";
+      ? err.code
+      : undefined;
   return (
     code === "PROTOCOL_CONNECTION_LOST" ||
     code === "ECONNRESET" ||
@@ -110,7 +110,7 @@ export async function withDbRetry<T>(fn: () => Promise<T>): Promise<T> {
     if (!isTransientDbError(err)) throw err;
     console.warn(
       "[mysql] transient error, resetting pool and retrying",
-      (err as { code?: string }).code,
+      err.code,
     );
     await resetPool();
     return await fn();
