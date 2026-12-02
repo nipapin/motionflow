@@ -126,10 +126,17 @@ function buildRules(catalog: GalEffectsCatalog, manifest: unknown): Rules {
       for (const source of sources) {
         const type = text(source.fields.type).toLowerCase();
         if (!directTypes.includes(type) && !projectTypes.includes(type)) continue;
+        const sourceArgs = { ...args, ...record(source.fields.custom_args), filetype: type };
+        const segments = source.fields.source_file_segments;
+        if (Array.isArray(segments)) {
+          const parts = segments.map(text);
+          if (parts.every(validSegment) && parts.at(-1)?.toLowerCase().endsWith(`.${type}`)) add(parts, plans, sourceArgs);
+          continue;
+        }
         const { anchorDepth } = source;
         const dir = [...path.slice(0, anchorDepth), ...source.folder, ...path.slice(anchorDepth)];
         const stem = type === "prproj" ? dir.at(-1)! : text(source.fields.name) || name;
-        if (validSegment(stem)) add([...dir, `${stem}.${type}`], plans, { ...args, ...record(source.fields.custom_args), filetype: type });
+        if (validSegment(stem)) add([...dir, `${stem}.${type}`], plans, sourceArgs);
       }
       return;
     }
