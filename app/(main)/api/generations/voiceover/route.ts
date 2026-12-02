@@ -19,6 +19,9 @@ import { uploadBufferToR2 } from "@/lib/r2-storage";
 import { resolveVoiceId } from "@/lib/cep-voiceover";
 import { resolveLanguageBoost } from "@/lib/minimax-language-boost";
 import { textGenerationsCost } from "@/lib/generation-cost";
+import { GAL_CEP_CLIENT } from "@/lib/cep-client-registry";
+import { GAL_VOICEOVER_MODEL, resolveGalVoiceoverInput } from "@/lib/gal-voiceover";
+import { wavDuration } from "@/lib/gal-voiceover-audio";
 
 export const runtime = "nodejs";
 /** CEP client timeout is 120s — keep the whole job inside that budget. */
@@ -55,6 +58,8 @@ function clampNumber(value: number, min: number, max: number): number {
 interface VoiceoverBody {
   text?: unknown;
   voice_id?: unknown;
+  engine?: unknown;
+  style?: unknown;
   speed?: unknown;
   volume?: unknown;
   pitch?: unknown;
@@ -68,14 +73,14 @@ interface VoiceoverBody {
 }
 
 /**
- * POST /api/generations/voiceover — TTS for the CEP panel (MiniMax).
+ * POST /api/generations/voiceover — TTS for CEP.
  * Auth: Bearer CEP token (preferred) or web session cookie.
- * Consumes 1 generation credit on success.
+ * Charges generation credits based on script length after audio is stored.
  * @see CEP/spunkram-library/docs/BACKEND_CEP_API.md §3.2
  */
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json().catch(() => ({}))) as VoiceoverBody;
+    const body = (await req.json().catch(() => ({})) ?? {}) as VoiceoverBody;
 
     const access = await requireCaptionsAuth({
       ...identityFromJsonBody(body),
@@ -84,6 +89,10 @@ export async function POST(req: NextRequest) {
     if (!access.ok) return access.response;
     const user = access.user;
     if (!isBillableCepUser(user)) return billableAccountRequiredResponse();
+    const useGemini = body.engine === "gemini";
+    if (useGemini && (user.source !== "cep-bearer" || user.cepClient !== GAL_CEP_CLIENT)) {
+      return NextResponse.json({ error: "FORBIDDEN", message: "Gal Toolkit MAX sign-in is required." }, { status: 403 });
+    }
 
     const replicateApiToken = getReplicateApiToken(user);
     if (!replicateApiToken) {
@@ -112,7 +121,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const voiceId = resolveVoiceId(body.voice_id) ?? "Wise_Woman";
+    const gal = useGemini ? resolveGalVoiceoverInput(body, text) : null;
+    if (gal?.error) {
+      return NextResponse.json({ error: "INVALID_VOICEOVER_SETTINGS", message: gal.error }, { status: 400 });
+    }
+    const geminiInput = gal?.input;
+    const voiceId = geminiInput?.voice ?? resolveVoiceId(body.voice_id) ?? "Wise_Woman";
     const languageBoost = resolveLanguageBoost(body.language_boost, body.language);
     const speed = clampNumber(
       typeof body.speed === "number" ? body.speed : 1,
@@ -141,15 +155,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const settings = {
-      source: "cep-voiceover",
-      text,
+    const legacyDetails = {
       voice: voiceId,
       speed,
       volume,
       pitch,
       emotion,
       language_boost: languageBoost,
+    };
+    const settings = geminiInput ? {
+      source: "cep-voiceover",
+      model: GAL_VOICEOVER_MODEL,
+      ...geminiInput,
+    } : {
+      source: "cep-voiceover",
+      text,
+      ...legacyDetails,
       audio_format: AUDIO_FORMAT,
       sample_rate: SAMPLE_RATE,
       bitrate: BITRATE,
@@ -157,8 +178,10 @@ export async function POST(req: NextRequest) {
 
     let output: unknown;
     try {
-      output = await replicate.run(TTS_MODEL, {
-        input: {
+      output = await replicate.run(geminiInput ? GAL_VOICEOVER_MODEL : TTS_MODEL, {
+        signal: geminiInput ? AbortSignal.timeout(105_000) : undefined,
+        wait: geminiInput ? { mode: "poll" } : undefined,
+        input: geminiInput ?? {
           text,
           voice_id: voiceId,
           speed,
@@ -194,8 +217,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Buffer the (expiring) Replicate delivery file ourselves so we can both
-    // persist it to R2 and estimate duration from the CBR mp3 byte size.
+    // Buffer the expiring delivery file to measure duration and persist it to R2.
     let audioBuffer: Buffer;
     try {
       const res = await fetch(deliveryUrl, {
@@ -213,13 +235,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const duration = geminiInput
+      ? wavDuration(audioBuffer)
+      : Math.round(((audioBuffer.length * 8) / BITRATE) * 10) / 10;
+    if (geminiInput && duration == null) {
+      console.error("[voiceover] invalid Gemini WAV");
+      return NextResponse.json({ error: "GENERATION_FAILED", message: GENERIC_ERROR }, { status: 502 });
+    }
+
     let audioUrl: string;
-    const fileName = `voiceover-${Date.now()}.mp3`;
+    const fileExtension = geminiInput ? "wav" : "mp3";
+    const fileName = `voiceover-${Date.now()}.${fileExtension}`;
+    const keyPrefix = geminiInput
+      ? `voiceover/gal/${user.id}`
+      : `voiceover/${user.id}`;
     try {
       const uploaded = await uploadBufferToR2(audioBuffer, {
-        contentType: "audio/mpeg",
-        keyPrefix: `voiceover/${user.id}`,
-        extension: "mp3",
+        contentType: geminiInput ? "audio/wav" : "audio/mpeg",
+        keyPrefix,
+        extension: fileExtension,
       });
       audioUrl = uploaded.url;
     } catch (err) {
@@ -229,9 +263,6 @@ export async function POST(req: NextRequest) {
         { status: 502 },
       );
     }
-
-    const duration =
-      Math.round(((audioBuffer.length * 8) / BITRATE) * 10) / 10;
 
     const consumed = await consumeGenerationForResolvedUser(user, "tts", cost);
     if (!consumed.ok) {
@@ -253,12 +284,7 @@ export async function POST(req: NextRequest) {
       audio_url: audioUrl,
       duration,
       file_name: fileName,
-      voice: voiceId,
-      speed,
-      volume,
-      pitch,
-      emotion,
-      language_boost: languageBoost,
+      ...(geminiInput ? { voice: geminiInput.voice, style: geminiInput.style } : legacyDetails),
       cost,
       generations,
     });

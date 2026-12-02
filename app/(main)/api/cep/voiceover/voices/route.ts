@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CEP_LANGUAGE_OPTIONS, CEP_VOICES } from "@/lib/cep-voiceover";
+import { galVoiceoverCatalog } from "@/lib/gal-voiceover";
 
 export const runtime = "nodejs";
 
@@ -10,6 +11,15 @@ export const runtime = "nodejs";
  */
 export async function GET(req: NextRequest) {
   const origin = publicOrigin(req);
+  if (req.nextUrl.searchParams.get("engine") === "gemini") {
+    return NextResponse.json({
+      engine: "gemini",
+      voices: galVoiceoverCatalog.map(({ previewPath, ...voice }) => ({
+        ...voice,
+        preview_url: `${origin}${previewPath}`,
+      })),
+    });
+  }
   return NextResponse.json({
     voices: CEP_VOICES.map((v) => ({
       id: v.id,
