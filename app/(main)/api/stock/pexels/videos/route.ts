@@ -36,6 +36,7 @@ export async function GET(req: NextRequest) {
       page,
       perPage,
       orientation,
+      includePreview: searchParams.get("preview") === "1",
     });
 
     return NextResponse.json(result satisfies FootageVideoSearchResult);

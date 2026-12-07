@@ -42,6 +42,7 @@ export type FootageVideo = {
   duration: number;
   image: string;
   videoUrl: string;
+  previewUrl?: string;
   htmlLink: string;
   description: string | null;
   tags: string[];
@@ -64,6 +65,7 @@ export type FetchPexelsVideosOptions = {
   page?: number;
   perPage?: number;
   orientation?: "landscape" | "portrait" | "square";
+  includePreview?: boolean;
   /** ISR for server-side hub previews; default no-store for API routes */
   revalidateSeconds?: number;
 };
@@ -130,7 +132,20 @@ function pickBestVideoFile(videoFiles?: PexelsVideoFile[]): string | null {
   return largest?.link ?? null;
 }
 
-function normalizeVideo(video: PexelsVideo): FootageVideo | null {
+function previewVideoUrl(files: PexelsVideoFile[] = []): string | undefined {
+  let smallest = Infinity;
+  let url: string | undefined;
+  for (const file of files) {
+    const pixels = (file.width ?? 0) * (file.height ?? 0);
+    if (file.file_type?.toLowerCase() === "video/mp4" && file.link && pixels > 0 && pixels < smallest) {
+      smallest = pixels;
+      url = file.link;
+    }
+  }
+  return url;
+}
+
+function normalizeVideo(video: PexelsVideo, includePreview: boolean): FootageVideo | null {
   const videoUrl = pickBestVideoFile(video.video_files);
   if (!videoUrl) return null;
 
@@ -141,6 +156,7 @@ function normalizeVideo(video: PexelsVideo): FootageVideo | null {
     duration: video.duration ?? 0,
     image: video.image ?? "",
     videoUrl,
+    ...(includePreview && { previewUrl: previewVideoUrl(video.video_files) ?? videoUrl }),
     htmlLink: video.url ?? "https://www.pexels.com/videos/",
     description: videoDescriptionFromPexels(video),
     tags: normalizeVideoTags(video.tags),
@@ -192,7 +208,7 @@ export async function fetchPexelsVideos(
 
   const json = (await upstream.json()) as PexelsResponse;
   const results = (json.videos ?? [])
-    .map(normalizeVideo)
+    .map(video => normalizeVideo(video, Boolean(options.includePreview)))
     .filter((video): video is FootageVideo => Boolean(video));
   const total = json.total_results ?? results.length;
   const totalPages = total > 0 ? Math.ceil(total / perPage) : 0;
