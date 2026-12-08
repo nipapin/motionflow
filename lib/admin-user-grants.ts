@@ -5,7 +5,6 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { soldItemAccessCondition } from "@/lib/campaigns/core.mjs";
 import { marketplaceItemsTable } from "@/lib/author/marketplace-table";
-import { getMarketItemsByIds } from "@/lib/market-items";
 import { EXTRA_GEN_PACKS } from "@/lib/extra-generation-packs";
 import {
   grantAdminAuthorSubscription,
@@ -121,6 +120,7 @@ export async function listAdminUserPurchases(
   type Row = RowDataPacket & {
     id: number;
     item_id: number;
+    item_name: string | null;
     author_id: number;
     status: number;
     system: string | null;
@@ -129,19 +129,18 @@ export async function listAdminUserPurchases(
     created_at: string | Date | null;
   };
   const [rows] = await pool.execute<Row[]>(
-    `SELECT id, item_id, author_id, status, \`system\`, purchase_code, sold_price, created_at
-       FROM \`${SOLD_TABLE}\`
-      WHERE buyer_id = ?
-      ORDER BY id DESC`,
+    `SELECT s.id, s.item_id, i.name AS item_name, s.author_id, s.status, s.\`system\`,
+            s.purchase_code, s.sold_price, s.created_at
+       FROM \`${SOLD_TABLE}\` s
+       LEFT JOIN \`${marketplaceItemsTable()}\` i ON i.id = s.item_id
+      WHERE s.buyer_id = ?
+      ORDER BY s.id DESC`,
     [userId],
   );
-  const itemIds = [...new Set(rows.map((r) => Number(r.item_id)))];
-  const products = await getMarketItemsByIds(itemIds);
-  const byId = new Map(products.map((p) => [p.id, p]));
   return rows.map((r) => ({
     id: Number(r.id),
     itemId: Number(r.item_id),
-    itemName: byId.get(Number(r.item_id))?.name ?? null,
+    itemName: r.item_name,
     authorId: Number(r.author_id),
     status: Number(r.status),
     system: String(r.system ?? ""),
@@ -422,13 +421,15 @@ export async function grantAdminUserPurchase(opts: {
   itemId: number;
   adminUserId: number;
 }): Promise<{ soldItemId: number; restored: boolean; skipped: boolean }> {
-  const products = await getMarketItemsByIds([opts.itemId]);
-  const product = products[0];
-  if (!product) {
-    throw new AdminUserGrantError("Item not found", "ITEM_NOT_FOUND");
-  }
-
   const pool = getPool();
+  const table = marketplaceItemsTable();
+  type ItemRow = RowDataPacket & { author_id: number };
+  const [[product]] = await pool.execute<ItemRow[]>(
+    `SELECT author_id FROM \`${table}\` WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+    [opts.itemId],
+  );
+  if (!product) throw new AdminUserGrantError("Item not found", "ITEM_NOT_FOUND");
+
   type SoldRow = RowDataPacket & {
     id: number;
     status: number;

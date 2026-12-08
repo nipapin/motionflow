@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise";
 import type { Product, ProductFiles } from "@/lib/product-types";
 import { canViewMarketplaceItem, type MarketplaceViewer } from "@/lib/market-item-visibility";
 import { getMysqlPool } from "@/lib/db";
+import { soldItemAccessCondition } from "@/lib/campaigns/core.mjs";
 import { softwareLabelToSlug } from "@/lib/product-ui";
 
 const DEFAULT_TABLE = "marketplace_items";
@@ -71,8 +72,8 @@ function parseProductFilesRow(raw: unknown): ProductFiles {
   };
 }
 
-function rowToProduct(row: RowDataPacket, viewer?: MarketplaceViewer | null): Product | null {
-  if (!canViewMarketplaceItem({ admin_only: row.admin_only, author_id: row.author_id }, viewer)) return null;
+function rowToProduct(row: RowDataPacket, viewer?: MarketplaceViewer | null, viewerOwnsItem = false): Product | null {
+  if (!viewerOwnsItem && !canViewMarketplaceItem({ admin_only: row.admin_only, author_id: row.author_id }, viewer)) return null;
   if (row.deleted_at != null) return null;
 
   const id = toNum(row.id, Number.NaN);
@@ -239,17 +240,21 @@ export async function getMarketItemsByIds(ids: number[], viewer?: MarketplaceVie
   const table = sanitizedTableName();
   const placeholders = ids.map(() => "?").join(",");
 
-  const visibilitySql = Number(viewer?.access) === 100 ? "" :
-    viewer && Number(viewer.id) > 0 ? " AND (admin_only = 0 OR author_id = ?)" : " AND admin_only = 0";
-  const params = viewer && Number(viewer.access) !== 100 && Number(viewer.id) > 0 ? [...ids, Number(viewer.id)] : ids;
+  const viewerId = Number(viewer?.id);
+  const checkOwnership = Number.isSafeInteger(viewerId) && viewerId > 0 && Number(viewer?.access) !== 100;
+  const ownershipSql = checkOwnership
+    ? `, EXISTS (SELECT 1 FROM sold_items s WHERE s.buyer_id = ? AND s.item_id = m.id AND ${soldItemAccessCondition("s")}) AS viewer_owns_item`
+    : "";
+  const guestFilter = !checkOwnership && Number(viewer?.access) !== 100 ? " AND m.admin_only = 0" : "";
+  const params = checkOwnership ? [viewerId, ...ids] : ids;
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT * FROM \`${table}\` WHERE id IN (${placeholders})${visibilitySql}`,
+      `SELECT m.*${ownershipSql} FROM \`${table}\` m WHERE m.id IN (${placeholders}) AND m.deleted_at IS NULL${guestFilter}`,
       params,
     );
     const map = new Map<number, Product>();
     for (const row of rows) {
-      const p = rowToProduct(row, viewer);
+      const p = rowToProduct(row, viewer, checkOwnership && Number(row.viewer_owns_item) === 1);
       if (p) map.set(p.id, p);
     }
     return ids.map((id) => map.get(id)).filter((p): p is Product => p != null);

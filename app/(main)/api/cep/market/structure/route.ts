@@ -37,6 +37,7 @@ export async function GET(req: NextRequest) {
       getCepClientConfig(user.client) ?? requireCepClientConfig("spunkram-cep");
 
     const resolved = await resolveCepPackDownload({
+      userId: user.id,
       packId,
       cfg,
       viewerEmail: user.email,

@@ -342,19 +342,18 @@ export async function buildCepMarketPackages(opts: {
     listVisiblePackagesProjects(cfg.authorId, host),
     getPackagesAuthorById(cfg.authorId),
   ]);
-  const projects = viewerIsAdmin
-    ? projectsRaw
-    : projectsRaw.filter((p) => !p.admin_only);
-
   const subscriptionActive = subscription.active;
-  const ownershipLookupIds = projects.flatMap((p) => {
+  const ownershipLookupIds = projectsRaw.flatMap((p) => {
     const ids: number[] = [];
     if (p.marketplace_item_id != null) ids.push(p.marketplace_item_id);
     // Legacy: some early packs may have used project id as sold_items.item_id.
-    ids.push(p.id);
+    if (!p.admin_only) ids.push(p.id);
     return ids;
   });
   const ownedIds = await getOwnedItemIdSet(userId, ownershipLookupIds);
+  const projects = viewerIsAdmin ? projectsRaw : projectsRaw.filter((project) =>
+    !project.admin_only || (project.marketplace_item_id != null && ownedIds.has(project.marketplace_item_id)),
+  );
   const detailsUrls = await Promise.all(
     projects.map((project) => resolveProjectDetailsUrl(project)),
   );
@@ -368,7 +367,7 @@ export async function buildCepMarketPackages(opts: {
     const owned =
       (project.marketplace_item_id != null &&
         ownedIds.has(project.marketplace_item_id)) ||
-      ownedIds.has(project.id);
+      (!project.admin_only && ownedIds.has(project.id));
 
     let action: CepMarketAction;
     if (owned || subscriptionActive) {
@@ -427,7 +426,7 @@ export async function userCanDownloadCepPack(opts: {
     return { ok: false, error: "NOT_FOUND" };
   }
   if (project.admin_only && !isPackagesAdmin(viewerEmail)) {
-    return { ok: false, error: "NOT_FOUND" };
+    return await ownsLinkedCepPack(userId, project) ? { ok: true } : { ok: false, error: "NOT_FOUND" };
   }
 
   const sub = await getActiveAuthorSubscription(userId, cfg.authorId);
@@ -448,8 +447,15 @@ export async function userCanDownloadCepPack(opts: {
   return { ok: false, error: "NOT_OWNED" };
 }
 
-/** Resolve author + project for download redirect (after entitlement gate). */
+function ownsLinkedCepPack(userId: number, project: PackagesProjectDto): Promise<boolean> {
+  return project.marketplace_item_id == null
+    ? Promise.resolve(false)
+    : userOwnsItem(userId, project.marketplace_item_id);
+}
+
+/** Resolve author + project for catalog and download requests. */
 export async function resolveCepPackDownload(opts: {
+  userId: number;
   packId: number;
   cfg: CepClientConfig;
   viewerEmail?: string | null;
@@ -461,7 +467,7 @@ export async function resolveCepPackDownload(opts: {
   if (!project || project.author_id !== opts.cfg.authorId || !project.visible) {
     return null;
   }
-  if (project.admin_only && !isPackagesAdmin(opts.viewerEmail)) {
+  if (project.admin_only && !isPackagesAdmin(opts.viewerEmail) && !await ownsLinkedCepPack(opts.userId, project)) {
     return null;
   }
   const author = await getPackagesAuthorById(project.author_id);

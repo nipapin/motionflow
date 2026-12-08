@@ -65,6 +65,7 @@ export async function GET(req: NextRequest) {
       }
 
       const resolved = await resolveCepPackDownload({
+        userId: user.id,
         packId,
         cfg,
         viewerEmail: user.email,

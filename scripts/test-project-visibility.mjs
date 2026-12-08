@@ -3,12 +3,14 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileTestFixture } from "./lib/test-fixture-runtime.mjs";
 import ts from 'typescript';
+import { soldItemAccessCondition } from '../lib/campaigns/core.mjs';
 const require = createRequire(import.meta.url);
 function loader(mocks = {}) {
   const cache = new Map();
   function load(name) {
     if (Object.hasOwn(mocks, name)) return mocks[name];
     if (name === 'server-only') return {};
+    if (name === '@/lib/campaigns/core.mjs') return { soldItemAccessCondition };
     if (!name.startsWith('@/')) return require(name);
     if (cache.has(name)) return cache.get(name);
     const compiledFixture = compileTestFixture(new URL(`../${name.slice(2)}.ts`, import.meta.url), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
@@ -29,16 +31,20 @@ test('private projects allow only their uploader and administrators', () => {
   assert.equal(allowed(privateItem, { id: '42', access: 2 }), true);
   assert.equal(allowed(privateItem, { id: 43, access: '100' }), true);
 });
-test('ID queries group author visibility and defend against unfiltered rows', async () => {
+test('private items remain hidden unless the signed-in viewer owns them or has author access', async () => {
   const calls = [];
   const { getMarketItemsByIds } = loader({ '@/lib/db': { getMysqlPool: () => ({ query: async (sql, args) => {
-    calls.push({ sql, args }); return [[publicItem, privateItem]];
+    calls.push({ sql, args });
+    return [[publicItem, { ...privateItem, viewer_owns_item: args[0] === 44 ? 1 : 0 }]];
   } }) }, '@/lib/product-ui': { softwareLabelToSlug: (s) => s } })('@/lib/market-items');
   assert.deepEqual(Array.from(await getMarketItemsByIds([2, 1]), p => p.id), [1]);
-  assert.match(calls.at(-1).sql, /AND admin_only = 0/);
+  assert.match(calls.at(-1).sql, /AND m\.admin_only = 0/);
   assert.deepEqual(Array.from(await getMarketItemsByIds([2, 1], { id: 42, access: 2 }), p => p.id), [2, 1]);
-  assert.match(calls.at(-1).sql, /AND \(admin_only = 0 OR author_id = \?\)/);
-  assert.deepEqual(Array.from(calls.at(-1).args), [2, 1, 42]);
+  assert.match(calls.at(-1).sql, /s\.buyer_id = \? AND s\.item_id = m\.id AND s\.status = 1/);
+  assert.deepEqual(Array.from(calls.at(-1).args), [42, 2, 1]);
+  const [granted] = await getMarketItemsByIds([2], { id: 44, access: 0 });
+  assert.equal(granted.id, 2);
+  assert.equal(granted.admin_only, true);
   assert.deepEqual(Array.from(await getMarketItemsByIds([2, 1], { id: 43, access: 50 }), p => p.id), [1]);
   assert.deepEqual(Array.from(await getMarketItemsByIds([2, 1], { id: 43, access: 100 }), p => p.id), [2, 1]);
 });
@@ -82,4 +88,30 @@ test('hidden or missing item never inherits download permission from a subscript
   const response = await load('@/app/(main)/api/me/can-download/route').GET({ nextUrl: new URL('http://localhost/?itemId=2') });
   assert.equal(response.body.canDownload, false);
   assert.equal(mutations(), 0);
+});
+
+test('private CEP packs require the linked marketplace purchase for non-admins', async () => {
+  const project = { id: 9, author_id: 1691, visible: true, admin_only: true, marketplace_item_id: 7414 };
+  const author = { id: 1691 };
+  let owned = true;
+  const { userCanDownloadCepPack, resolveCepPackDownload } = loader({
+    '@/lib/db': {},
+    '@/lib/paddle-accounting/catalog.mjs': {},
+    '@/lib/motionflow-urls': {},
+    '@/lib/purchases': { userOwnsItem: async (buyerId, itemId) => {
+      assert.equal(buyerId, 17);
+      assert.equal(itemId, 7414);
+      return owned;
+    } },
+    '@/lib/packages-admin': { isPackagesAdmin: () => false, getPackagesAuthorById: async () => author },
+    '@/lib/packages-projects': { getPackagesProjectById: async () => project },
+    '@/lib/packages-marketplace-id': {},
+  })('@/lib/cep-entitlements');
+  const request = { userId: 17, packId: 9, cfg: { authorId: 1691 } };
+
+  assert.equal((await userCanDownloadCepPack(request)).ok, true);
+  assert.equal((await resolveCepPackDownload(request)).project, project);
+  owned = false;
+  assert.equal((await userCanDownloadCepPack(request)).error, 'NOT_FOUND');
+  assert.equal(await resolveCepPackDownload(request), null);
 });

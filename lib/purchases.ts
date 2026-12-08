@@ -143,7 +143,7 @@ export async function getPurchasesForUser(userId: number): Promise<PurchaseWithP
   }));
 
   const ids = [...new Set(purchases.map((p) => p.itemId))];
-  const products = await getMarketItemsByIds(ids);
+  const products = await getMarketItemsByIds(ids, { id: userId });
   const byId = new Map(products.map((p) => [p.id, p]));
 
   return purchases.map((p) => ({

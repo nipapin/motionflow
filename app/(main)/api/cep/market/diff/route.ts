@@ -91,6 +91,7 @@ export async function POST(req: NextRequest) {
       }
 
       const resolved = await resolveCepPackDownload({
+        userId: user.id,
         packId,
         cfg,
         viewerEmail: user.email,
