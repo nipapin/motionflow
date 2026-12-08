@@ -190,7 +190,7 @@ const footerNotes: Array<{
 const installSteps = [
   "Download Spunkram Extension Installer",
   "Install The extension in one click",
-  "Go to Windows > Extensions > Spunkram Extension",
+  "Go to Windows > Extensions > Spunkram Library",
 ];
 
 function scrollToPricing() {
@@ -413,7 +413,7 @@ export function Showcase() {
   const { t } = useSpunkramLanguage();
   const [active, setActive] = useState<TabId>("all-in-one");
   const [aiToolsActive, setAiToolsActive] = useState<AiToolsTabId>("auto-subtitles");
-  const howToUseYouTubeId = "dQw4w9WgXcQ";
+  const howToUseYouTubeId = "vvFz2MIHwH0";
 
   return (
     <section id="features" className="relative py-20">

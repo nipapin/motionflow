@@ -3,6 +3,7 @@
 import { SpunkramText, useSpunkramLanguage } from "@/components/spunkram-language";
 
 import { useEffect, useRef, useState } from "react";
+import { SPUNKRAM_CONTACT_TOPICS } from "@/lib/spunkram-contact-topics";
 
 type Status = "idle" | "sending" | "sent" | "error";
 
@@ -45,10 +46,11 @@ function validateAttachment(file: File): string | null {
 export function Contact() {
   const { t } = useSpunkramLanguage();
   const [status, setStatus] = useState<Status>("idle");
-  const [form, setForm] = useState({ name: "", email: "", message: "" });
+  const [form, setForm] = useState({ name: "", email: "", topic: "", message: "" });
   const [touched, setTouched] = useState({
     name: false,
     email: false,
+    topic: false,
     message: false,
   });
   const [attachment, setAttachment] = useState<File | null>(null);
@@ -74,6 +76,7 @@ export function Contact() {
         : !/^[^\s@]+@(?=[^\s@][^\s@]*\.[^\s@])[^\s@]+$/.test(form.email)
           ? "Please enter a valid email"
           : "",
+    topic: !form.topic ? "Please select a topic" : "",
     message:
       !form.message.trim()
         ? "Please write a message"
@@ -131,7 +134,7 @@ export function Contact() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTouched({ name: true, email: true, message: true });
+    setTouched({ name: true, email: true, topic: true, message: true });
     if (hasErrors || attachmentError) return;
 
     setStatus("sending");
@@ -139,6 +142,7 @@ export function Contact() {
       const body = new FormData();
       body.append("name", form.name.trim());
       body.append("email", form.email.trim());
+      body.append("topic", form.topic);
       body.append("message", form.message.trim());
       if (attachment) body.append("attachFile", attachment);
 
@@ -154,8 +158,8 @@ export function Contact() {
       }
 
       setStatus("sent");
-      setForm({ name: "", email: "", message: "" });
-      setTouched({ name: false, email: false, message: false });
+      setForm({ name: "", email: "", topic: "", message: "" });
+      setTouched({ name: false, email: false, topic: false, message: false });
       clearAttachment();
     } catch {
       setStatus("error");
@@ -227,6 +231,37 @@ export function Contact() {
                 <p className="mt-1.5 text-xs text-red-400"><SpunkramText>{errors.email}</SpunkramText></p>
               )}
             </div>
+          </div>
+
+          <div className="mt-4">
+            <label
+              htmlFor="contact-topic"
+              className="block text-xs font-medium text-muted mb-1.5"
+            ><SpunkramText>{"Topic"}</SpunkramText></label>
+            <select
+              id="contact-topic"
+              required
+              value={form.topic}
+              onChange={(e) => setForm({ ...form, topic: e.target.value })}
+              onBlur={() => setTouched({ ...touched, topic: true })}
+              aria-invalid={touched.topic && Boolean(errors.topic)}
+              aria-describedby={touched.topic && errors.topic ? "contact-topic-error" : undefined}
+              className={`${inputBase} ${
+                touched.topic && errors.topic
+                  ? "border-red-500/50 focus:border-red-500 focus:ring-red-500/20"
+                  : "border-line"
+              }`}
+            >
+              <option value="" disabled>{t("Select a topic")}</option>
+              {SPUNKRAM_CONTACT_TOPICS.map((topic) => (
+                <option key={topic} value={topic}>{t(topic)}</option>
+              ))}
+            </select>
+            {touched.topic && errors.topic && (
+              <p id="contact-topic-error" className="mt-1.5 text-xs text-red-400">
+                <SpunkramText>{errors.topic}</SpunkramText>
+              </p>
+            )}
           </div>
 
           <div className="mt-4">

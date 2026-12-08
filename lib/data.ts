@@ -99,7 +99,7 @@ export const spunkramSubscriptionTiers: SpunkramSubscriptionTier[] = [
       "Access to all existing packs",
       "Every new pack included for free",
       "Commercial license",
-      "10 generations per month",
+      "10 AI Tools generations per month",
     ],
   },
   {
@@ -112,7 +112,6 @@ export const spunkramSubscriptionTiers: SpunkramSubscriptionTier[] = [
     features: [
       "Everything in Editor",
       "Full access to AI Tools",
-      "Image, video & audio generation",
       "Commercial license",
       "100 generations per month",
     ],

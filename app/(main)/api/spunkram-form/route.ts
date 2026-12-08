@@ -5,6 +5,7 @@ import {
     ATTACHMENT_MAX_BYTES,
     validateAttachment,
 } from "@/lib/contact-requests";
+import { SPUNKRAM_CONTACT_TOPICS } from "@/lib/spunkram-contact-topics";
 import { sendSpunkramContactForm } from "@/lib/spunkram-mailer";
 
 export const runtime = "nodejs";
@@ -18,6 +19,7 @@ const schema = z.object({
         .min(1, "Email is required")
         .max(70, "Email is too long")
         .email("Invalid email"),
+    topic: z.enum(SPUNKRAM_CONTACT_TOPICS).optional(),
     message: z
         .string()
         .trim()
@@ -50,6 +52,7 @@ async function readForm(req: NextRequest): Promise<ValidationFailure | Validatio
     const parsed = schema.safeParse({
         name: form.get("name")?.toString() ?? "",
         email: form.get("email")?.toString() ?? "",
+        topic: form.get("topic") ?? undefined,
         message: form.get("message")?.toString() ?? "",
     });
 
@@ -123,6 +126,7 @@ export async function POST(req: NextRequest) {
             await sendSpunkramContactForm({
                 name: parsed.data.name,
                 email: parsed.data.email,
+                topic: parsed.data.topic,
                 message: parsed.data.message,
                 attachment: parsed.attachment,
             });
