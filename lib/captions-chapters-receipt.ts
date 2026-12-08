@@ -41,6 +41,7 @@ export type CaptionsChaptersReceiptPayload = {
   /** Cost already charged on captions. */
   cost: number;
   exp: number;
+  usageRunId?: string;
 };
 
 export function issueCaptionsChaptersReceipt(opts: {
@@ -48,6 +49,7 @@ export function issueCaptionsChaptersReceipt(opts: {
   durationSeconds: number;
   cost: number;
   ttlSec?: number;
+  usageRunId?: string;
 }): string | undefined {
   const secret = receiptSecret();
   if (!secret) {
@@ -58,6 +60,7 @@ export function issueCaptionsChaptersReceipt(opts: {
   }
   const payload: CaptionsChaptersReceiptPayload = {
     jti: randomBytes(16).toString("hex"),
+    usageRunId: opts.usageRunId,
     uid: opts.userId,
     dur: Math.max(0, opts.durationSeconds),
     cost: Math.max(0, Math.floor(opts.cost)),

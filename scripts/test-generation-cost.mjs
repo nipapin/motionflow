@@ -12,7 +12,7 @@ function load(file, imports = {}) {
   });
   const exports = {};
   compiledFixture.runIsolated({
-    exports, require: name => { if (name === "@/lib/ai-usage-shared") return load("../lib/ai-usage-shared.ts"); if (name === "@/lib/replicate-usage-fetch") return { trackedReplicateFetch: () => undefined }; if (name === "@/lib/replicate-auth") return load("../lib/replicate-auth.ts", { "server-only": {} });
+    exports, require: name => { if (name === "@/lib/ai-usage-shared") return load("../lib/ai-usage-shared.ts"); if (name === "@/lib/replicate-usage-fetch") return imports[name] ?? { trackedReplicateFetch: () => undefined }; if (name === "@/lib/replicate-auth") return load("../lib/replicate-auth.ts", { "server-only": {} });
       if (name === "@/lib/viral-titles") return load("../lib/viral-titles.ts", {
         "server-only": {},
         "@/lib/viral-titles-prompts.json": { default: JSON.parse(readFileSync(new URL("../lib/viral-titles-prompts.json", import.meta.url), "utf8")) },
@@ -29,7 +29,7 @@ function load(file, imports = {}) {
       return imports[name];
     },
     File, Buffer, console,
-    process: { env: { REPLICATE_API_TOKEN: "test-only" } },
+    process: { env: { REPLICATE_API_TOKEN: "test-only", REPLICATE_SPUNKRAM_API_TOKEN: "spunkram-test" } },
   });
   return exports;
 }
@@ -43,12 +43,15 @@ test("audio is billed per started five minutes, including fractional seconds", (
   for (const seconds of [0, -1, Number.NaN, Infinity]) assert.equal(metering.durationGenerationsCost(seconds), 1);
 });
 
-function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false } = {}) {
+function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false, cepClient } = {}) {
   let modelCalls = 0;
+  const usageRuns = [];
   const charges = [];
   const status = { total_generations_left: left };
   const module = load(`../app/(main)/api/generations/${tool}/route.ts`, {
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, operation) => operation() },
+    "node:crypto": crypto,
+    "@/lib/replicate-usage-fetch": { trackedReplicateFetch: (_user, tool, runId) => usageRuns.push([tool, runId]) },
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     replicate: { default: class { async run(model, { input } = {}) {
       modelCalls++;
@@ -75,7 +78,7 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
     } } },
     "@/lib/auth/resolve-captions-user": {
       bearerFromRequest: () => "test", identityFromFormData: () => ({}), identityFromJsonBody: () => ({}),
-      requireCaptionsAuth: async () => ({ ok: true, user: { id: 7 } }),
+      requireCaptionsAuth: async () => ({ ok: true, user: { id: 7, cepClient } }),
     },
     "@/lib/ai-generation-gate": { GENERATION_LIMIT_REACHED_CODE: "GENERATION_LIMIT_REACHED" },
     "@/lib/cep-generations": {
@@ -87,7 +90,8 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
     },
     "@/lib/r2-storage": { uploadBufferToR2: async () => ({ url: "https://example.test/audio.mp3" }) },
     "@/lib/captions-chapters-receipt": {
-      issueCaptionsChaptersReceipt: () => "receipt", claimCaptionsChaptersReceipt: async () => ({ ok: receipt }),
+      issueCaptionsChaptersReceipt: ({ usageRunId }) => usageRunId ?? "receipt",
+      claimCaptionsChaptersReceipt: async token => ({ ok: Boolean(receipt), payload: { usageRunId: token } }),
     },
     "@/lib/generation-languages": { LANGUAGE_NAMES: {} },
     "@/lib/generation-cost": metering,
@@ -102,7 +106,7 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
       json: async () => ({ chunks: [{ text: "Hello", timestamp: [0, seconds] }], durationSeconds: seconds, ...body }),
       signal: new AbortController().signal,
     }),
-    charges, modelCalls: () => modelCalls,
+    charges, usageRuns, modelCalls: () => modelCalls,
   };
 }
 
@@ -147,4 +151,22 @@ test("a valid captions receipt still avoids charging again for chapters", async 
   assert.equal(response.status, 200);
   assert.equal(response.body.cost, 0);
   assert.deepEqual(r.charges, [{ tool: "chapters", cost: 0 }]);
+});
+
+test("Spunkram passes its Captions usage run to Chapters through the receipt", async () => {
+  const cepClient = "spunkram-cep";
+  const captions = route("captions", { cepClient });
+  const result = await captions.call();
+  assert.equal(result.status, 200);
+  const runId = result.body.chaptersReceipt;
+  assert.match(runId, /^captions-chapters-/);
+  assert.deepEqual(captions.usageRuns, [["captions", runId]]);
+
+  const chapters = route("chapters", { cepClient, receipt: true });
+  assert.equal((await chapters.call({ chaptersReceipt: runId })).status, 200);
+  assert.deepEqual(chapters.usageRuns, [["chapters", runId]]);
+
+  const standalone = route("chapters", { cepClient });
+  assert.equal((await standalone.call({ chaptersReceipt: runId })).status, 200);
+  assert.deepEqual(standalone.usageRuns, [["chapters", undefined]]);
 });

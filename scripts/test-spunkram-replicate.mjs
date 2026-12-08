@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as crypto from "node:crypto";
 import { test } from "node:test";
 import { compileTestFixture } from "./lib/test-fixture-runtime.mjs";
 import { odinTestLoader } from "./lib/odin-ai-test-runtime.mjs";
@@ -67,6 +68,7 @@ const routes = ["captions", "chapters", "sections", "voiceover", "caption-highli
 function route(tool, user, env, extras = {}, globals = {}) {
   const clients = [];
   const api = load(`app/(main)/api/generations/${tool}/route.ts`, {
+    "node:crypto": crypto,
     "@/lib/replicate-auth": load("lib/replicate-auth.ts", {}, env),
     "next/server": { NextResponse: { json: (body, opts) => ({ body, status: opts?.status ?? 200 }) } },
     replicate: { default: class {
@@ -80,6 +82,7 @@ function route(tool, user, env, extras = {}, globals = {}) {
     },
     "@/lib/creator-ai-generation-access": { requireCreatorAiForGeneration: async () => ({ ok: true }) },
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, run) => run() },
+    "@/lib/generation-languages": { LANGUAGE_NAMES: {} },
     "@/lib/cep-generations": { isBillableCepUser: () => true, isMeteredCaptionsUser: () => true },
     ...extras,
   }, env, globals);
@@ -110,7 +113,10 @@ for (const tool of routes) {
       [{ id: 7, source: "cep-bearer", cepClient: "motionflow-adobe" }, "shared-test", tokens],
     ]) {
       const r = route(tool, user, env);
-      await r.post({ cepClient: "spunkram-cep" });
+      const body = tool === "chapters"
+        ? { target: "description", chunks: [{ text: "Hello", timestamp: [0, 2] }] }
+        : {};
+      await r.post({ ...body, cepClient: "spunkram-cep" });
       assert.deepEqual(r.clients, [expected]);
     }
   });

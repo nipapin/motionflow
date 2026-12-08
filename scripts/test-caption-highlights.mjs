@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import ts from "typescript";
@@ -10,6 +11,7 @@ function load(file, imports = {}) {
   const exports = {};
   compiledFixture.runIsolated({ exports, require: name => {
     if (["@/lib/odin-ai-operations","@/lib/odin-ai-context"].includes(name)) return operationsLoad(name);
+    if (name === "node:crypto") return crypto;
     if (name === "@/lib/ai-usage-shared") return load("../lib/ai-usage-shared.ts");
     if (name === "@/lib/replicate-usage-fetch") return { trackedReplicateFetch: () => undefined };
     if (name === "@/lib/replicate-auth") return load("../lib/replicate-auth.ts", { "server-only": {} });

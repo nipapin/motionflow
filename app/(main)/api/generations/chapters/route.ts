@@ -490,7 +490,6 @@ export async function POST(req: NextRequest) {
                   { status: 503 },
               );
           }
-          const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user, "chapters") });
 
           const rawChunks =
               body && Array.isArray((body as { chunks?: unknown }).chunks)
@@ -558,10 +557,12 @@ export async function POST(req: NextRequest) {
           // Standalone "all" → ceil(min/5). Section regenerate → 1.
           const receiptToken = (body as { chaptersReceipt?: unknown } | null)
               ?.chaptersReceipt;
-          const receiptOk =
-              target === "all" &&
-              isMeteredCaptionsUser(user) &&
-              (await claimCaptionsChaptersReceipt(receiptToken, user.id, odinAiOperationContext.getStore()?.operationId)).ok;
+          const receipt = target === "all"
+              ? await claimCaptionsChaptersReceipt(receiptToken, user.id, odinAiOperationContext.getStore()?.operationId)
+              : null;
+          const receiptOk = receipt?.ok === true;
+          const usageRunId = receipt?.ok && user.cepClient === "spunkram-cep" ? receipt.payload?.usageRunId : undefined;
+          const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user, "chapters", usageRunId) });
           const clientDuration = parseDurationSeconds(
               (body as { durationSeconds?: unknown } | null)?.durationSeconds,
           );
