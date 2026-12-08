@@ -6,11 +6,9 @@ import { AuthProvider } from "@/components/auth-provider";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { SpunkramMainHeader } from "@/components/spunkram-main-header";
 import { SpunkramPaddleProvider } from "@/components/spunkram-paddle-provider";
-import { getDefaultPaddleCheckoutEnvironment, getDefaultPaddleEnvironment } from "@/lib/paddle-accounting-config";
-import { actualAccountingCatalog, isSpunkramSandboxBuyer } from "@/lib/paddle-actual";
-import { spunkramUsesDefaultLiveAccount } from "@/lib/paddle-accounting/spunkram-credentials.mjs";
-import { spunkramPaddleEnvironment } from "@/lib/spunkram-paddle-config";
-import { getSpunkramPaddleCredentials, isSpunkramCheckoutEnabled, spunkramLocalSandbox } from "@/lib/spunkram-paddle-credentials";
+import { getDefaultPaddleCheckoutEnvironment } from "@/lib/paddle-accounting-config";
+import { actualAccountingCatalog, isSpunkramSandboxBuyer, spunkramSourceForBuyer, type AccountingSource } from "@/lib/paddle-actual";
+import { getSpunkramCheckoutClientToken, isSpunkramCheckoutEnabled, spunkramLocalSandbox } from "@/lib/spunkram-paddle-credentials";
 import { SiteFooter } from "@/components/site-footer";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -38,17 +36,9 @@ export const metadata: Metadata = {
 // Inline script to apply theme before first paint (prevents flash)
 const themeScript = `(function(){try{var t=localStorage.getItem('theme');var m=window.matchMedia('(prefers-color-scheme: light)').matches;var light=t==='light'||(!t&&m);if(light){document.documentElement.classList.add('light');}}catch(e){}})();`;
 
-async function getCheckoutToken(sandboxBuyer: boolean) {
-  if (spunkramLocalSandbox || sandboxBuyer) return (await getSpunkramPaddleCredentials("sandbox")).clientToken;
-  const enabled = await isSpunkramCheckoutEnabled();
-  if (spunkramPaddleEnvironment === "sandbox") {
-    if (enabled) return "";
-    return (await getSpunkramPaddleCredentials("sandbox")).clientToken;
-  }
-  if (!enabled) return "";
-  if (spunkramUsesDefaultLiveAccount() && await getDefaultPaddleEnvironment() !== "production") return "";
-  const { clientToken } = await getSpunkramPaddleCredentials("production", false);
-  return clientToken.startsWith("live_") ? clientToken : "";
+async function getCheckoutToken(source: AccountingSource, sandboxBuyer: boolean) {
+  if (!spunkramLocalSandbox && !sandboxBuyer && !await isSpunkramCheckoutEnabled()) return "";
+  return getSpunkramCheckoutClientToken(source.account, source.environment);
 }
 
 export default async function RootLayout({
@@ -58,8 +48,9 @@ export default async function RootLayout({
 }) {
   const sessionUser = await getSessionUser();
   const sandboxBuyer = !!sessionUser && isSpunkramSandboxBuyer(sessionUser.id);
+  const storefront = spunkramSourceForBuyer(sessionUser?.id ?? 0);
   const [checkoutToken, marketplaceEnvironment] = await Promise.all([
-    getCheckoutToken(sandboxBuyer).catch((error) => {
+    getCheckoutToken(storefront, sandboxBuyer).catch((error) => {
       const missingLocalKey = process.env.NODE_ENV === "development" &&
         error instanceof Error &&
         error.message === "SPUNKRAM_PADDLE_CREDENTIALS_KEY must contain 32 hex-encoded bytes";
@@ -105,7 +96,7 @@ export default async function RootLayout({
         >
           <AuthProvider initialUser={sessionUser ?? null} reloadAfterSignIn>
             <SpunkramPaddleProvider
-              storefront={{ token: checkoutToken, environment: sandboxBuyer ? "sandbox" : spunkramPaddleEnvironment }}
+              storefront={{ token: checkoutToken, environment: storefront.environment }}
               oneTimeCheckout={{ token: marketplaceToken, environment: marketplaceTokenMatches ? marketplaceEnvironment : null }}
               localSandboxPreview={spunkramLocalSandbox}
               sandboxBuyerIds={spunkramLocalSandbox ? actualAccountingCatalog().sandboxBuyerIds : undefined}

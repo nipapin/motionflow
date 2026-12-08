@@ -40,3 +40,15 @@ export async function isSpunkramCheckoutEnabled(): Promise<boolean> {
     throw error;
   }
 }
+
+export async function getSpunkramCheckoutClientToken(
+  account: "default" | "spunkram",
+  environment: SpunkramPaddleEnvironment,
+) {
+  if (account === "spunkram") {
+    return (await getSpunkramPaddleCredentials(environment)).clientToken;
+  }
+  const token = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN?.trim() ?? "";
+  const prefix = environment === "production" ? "live_" : "test_";
+  return token.startsWith(prefix) ? token : "";
+}

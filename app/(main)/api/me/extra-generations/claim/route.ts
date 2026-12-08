@@ -18,7 +18,9 @@ export const dynamic = "force-dynamic";
 async function loadExtraGenerationsTransaction(transactionId: string, preferred: PaddleApiAccount, buyerId: number) {
   const accounts: PaddleApiAccount[] = preferred === "spunkram" ? ["spunkram", "default"] : ["default", "spunkram"];
   for (const account of accounts) {
-    const source = account === "spunkram" ? await spunkramSourceForBuyer(buyerId) : await accountingSource(account);
+    const source = account === "spunkram" && account === preferred
+      ? spunkramSourceForBuyer(buyerId)
+      : await accountingSource(account);
     try {
       return { txn: await getTransaction(transactionId, source), source };
     } catch (err) {

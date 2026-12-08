@@ -22,12 +22,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "An active Spunkram subscription is required to buy extra generations." }, { status: 403 });
     }
 
-    const source = await spunkramSourceForBuyer(user.id);
+    const source = spunkramSourceForBuyer(user.id);
     if (source.environment === "sandbox" && !isSpunkramSandboxBuyer(user.id)) {
       return NextResponse.json({ error: "Checkout is unavailable for this account." }, { status: 403 });
     }
 
-    const pack = getSpunkramExtraGenPacks(source.environment).find((pack) => pack.count === body.count);
+    const pack = getSpunkramExtraGenPacks(source.environment, source.account).find((pack) => pack.count === body.count);
     if (!pack?.priceId) {
       return NextResponse.json({ error: "This pack is currently unavailable." }, { status: 400 });
     }

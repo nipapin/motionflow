@@ -8,7 +8,7 @@ export type SpunkramSubscriptionTierId = "free" | "library" | "ai_toolkit";
 /**
  * Spunkram subscription prices for the selected Paddle environment.
  * Set in `.env`:
- *   NEXT_PUBLIC_SPUNKRAM_PADDLE_ENVIRONMENT=sandbox
+ *   NEXT_PUBLIC_PADDLE_ENVIRONMENT=sandbox
  *   NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_MONTHLY=pri_…
  *   NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_YEARLY=pri_…
  *   NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_PRODUCTION_MONTHLY=pri_…
@@ -24,7 +24,10 @@ export type SpunkramSubscriptionTierId = "free" | "library" | "ai_toolkit";
  *   NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EXTRA_PRODUCTION_50=pri_…
  *   NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EXTRA_PRODUCTION_100=pri_…
  */
-export const spunkramPaddleEnvironment =
+export const spunkramCheckoutEnvironment =
+  process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT?.trim().toLowerCase() === "production"
+    ? "production" : "sandbox";
+const spunkramPaddleEnvironment =
   process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_ENVIRONMENT?.toLowerCase() === "production"
     ? "production" : "sandbox";
 const isSpunkramPaddleProduction = spunkramPaddleEnvironment === "production";
@@ -67,7 +70,10 @@ const productionExtraPacks = [
   { count: 100, priceId: envPri(process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EXTRA_PRODUCTION_100) },
 ];
 
-export function spunkramPricesForEnvironment(environment: SpunkramPaddleEnvironment) {
+export function spunkramPricesForEnvironment(
+  environment: SpunkramPaddleEnvironment,
+  account: "default" | "spunkram" = "spunkram",
+) {
   if (environment === "production") return {
     library: {
       monthly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_PRODUCTION_MONTHLY ?? "",
@@ -76,6 +82,16 @@ export function spunkramPricesForEnvironment(environment: SpunkramPaddleEnvironm
     ai_toolkit: {
       monthly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_AI_PRODUCTION_MONTHLY ?? "",
       yearly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_AI_PRODUCTION_YEARLY ?? "",
+    },
+  };
+  if (account === "default") return {
+    library: {
+      monthly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_MONTHLY ?? "",
+      yearly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_YEARLY ?? "",
+    },
+    ai_toolkit: {
+      monthly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_AI_MONTHLY ?? "",
+      yearly: process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EDITOR_AI_YEARLY ?? "",
     },
   };
   return {
@@ -96,8 +112,12 @@ export const SPUNKRAM_EXTRA_GEN_PACKS: readonly {
 }[] = isSpunkramPaddleProduction ? productionExtraPacks : sandboxExtraPacks;
 
 /** One-time Additional Credits prices on the Spunkram Paddle account. */
-export function getSpunkramExtraGenPacks(environment = spunkramPaddleEnvironment) {
+export function getSpunkramExtraGenPacks(
+  environment = spunkramPaddleEnvironment,
+  account: "default" | "spunkram" = "spunkram",
+) {
   if (environment === "production") return productionExtraPacks;
+  if (account === "default") return sandboxExtraPacks;
   return [
     { count: 20, priceId: envPri(process.env.SPUNKRAM_SANDBOX_PRICE_EXTRA_20) ?? sandboxExtraPacks[0].priceId },
     { count: 50, priceId: envPri(process.env.SPUNKRAM_SANDBOX_PRICE_EXTRA_50) ?? sandboxExtraPacks[1].priceId },
@@ -115,7 +135,7 @@ export function spunkramExtraPackCountForPriceId(
   priceId: string | null | undefined,
 ): number | null {
   if (!priceId?.startsWith("pri_")) return null;
-  return [...productionExtraPacks, ...getSpunkramExtraGenPacks("sandbox"),
+  return [...productionExtraPacks, ...sandboxExtraPacks, ...getSpunkramExtraGenPacks("sandbox"),
     { count: 200, priceId: envPri(process.env.NEXT_PUBLIC_SPUNKRAM_PADDLE_PRICE_EXTRA_200) }]
     .find((pack) => pack.priceId === priceId)?.count ?? null;
 }
@@ -132,14 +152,16 @@ export const SPUNKRAM_SUBSCRIPTION_PRICE_IDS: Record<
 export type SpunkramPaddleEnvironment = "sandbox" | "production";
 
 export function listSpunkramSubscriptionPriceIds(): string[] {
-  return ["sandbox", "production"].flatMap((environment) =>
-    Object.values(spunkramPricesForEnvironment(environment as SpunkramPaddleEnvironment)).flatMap(Object.values),
-  ).filter((id) => id.startsWith("pri_"));
+  return [...new Set([spunkramPricesForEnvironment("production"), spunkramPricesForEnvironment("sandbox"),
+    spunkramPricesForEnvironment("sandbox", "default")]
+    .flatMap((prices) => Object.values(prices).flatMap(Object.values))
+    .filter((id) => id.startsWith("pri_")))];
 }
 
 export function isSpunkramAiToolkitPriceId(priceId: string | null | undefined): boolean {
   if (!priceId?.startsWith("pri_")) return false;
   const ids = [...Object.values(spunkramPricesForEnvironment("sandbox").ai_toolkit),
+    ...Object.values(spunkramPricesForEnvironment("sandbox", "default").ai_toolkit),
     ...Object.values(spunkramPricesForEnvironment("production").ai_toolkit)];
   return ids.includes(priceId);
 }
@@ -147,6 +169,7 @@ export function isSpunkramAiToolkitPriceId(priceId: string | null | undefined): 
 export function isSpunkramLibraryPriceId(priceId: string | null | undefined): boolean {
   if (!priceId?.startsWith("pri_")) return false;
   const ids = [...Object.values(spunkramPricesForEnvironment("sandbox").library),
+    ...Object.values(spunkramPricesForEnvironment("sandbox", "default").library),
     ...Object.values(spunkramPricesForEnvironment("production").library)];
   return ids.includes(priceId);
 }

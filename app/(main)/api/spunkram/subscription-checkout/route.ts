@@ -27,16 +27,19 @@ async function checkout(request: Request, close: boolean) {
   }
 
   const sandboxBuyer = isSpunkramSandboxBuyer(user.id);
-  const source = await spunkramSourceForBuyer(user.id);
+  const source = spunkramSourceForBuyer(user.id);
   if (!close && !sandboxBuyer && !spunkramLocalSandbox && !await isSpunkramCheckoutEnabled()) {
     return NextResponse.json({ error: "checkout_disabled" }, { status: 403 });
   }
   if (spunkramLocalSandbox && !sandboxBuyer) return NextResponse.json({ preview: true });
+  if (!close && source.environment === "sandbox" && !sandboxBuyer) {
+    return NextResponse.json({ error: "checkout_disabled" }, { status: 403 });
+  }
 
   const tier = body?.tier;
   const billing = body?.billing;
   const priceId = (tier === "library" || tier === "ai_toolkit") && (billing === "monthly" || billing === "yearly")
-    ? spunkramPricesForEnvironment(source.environment)[tier][billing] : "";
+    ? spunkramPricesForEnvironment(source.environment, source.account)[tier][billing] : "";
   if (!close && !priceId.startsWith("pri_")) {
     return NextResponse.json({ error: "invalid_price" }, { status: 400 });
   }

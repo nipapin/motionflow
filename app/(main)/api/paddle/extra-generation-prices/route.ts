@@ -31,10 +31,10 @@ export async function GET(request: Request) {
 
   const user = await getSessionUser();
   if (account !== "spunkram" && !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const source = account === "spunkram" ? await spunkramSourceForBuyer(user?.id ?? 0) : { account };
+  const source = account === "spunkram" ? spunkramSourceForBuyer(user?.id ?? 0) : { account };
 
   const packs =
-    account === "spunkram" ? getSpunkramExtraGenPacks("environment" in source ? source.environment : undefined) : getExtraGenPacks();
+    "environment" in source ? getSpunkramExtraGenPacks(source.environment, source.account) : getExtraGenPacks();
 
   if (!packs.some((pack) => pack.priceId)) {
     console.error(

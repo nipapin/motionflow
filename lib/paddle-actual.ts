@@ -3,6 +3,8 @@ import type { RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { getDefaultPaddleEnvironment } from "@/lib/paddle-accounting-config";
 import { getTransaction, type PaddleApiAccount } from "@/lib/paddle-api";
+import { spunkramCheckoutEnvironment } from "@/lib/spunkram-paddle-config";
+import { spunkramLocalSandbox } from "@/lib/spunkram-paddle-credentials";
 import { configuredSpunkramEnvironment, spunkramUsesDefaultLiveAccount } from "./paddle-accounting/spunkram-credentials.mjs";
 import { accountingCatalog } from "./paddle-accounting/catalog.mjs";
 import { createAccounting } from "./paddle-accounting/engine.mjs";
@@ -29,8 +31,11 @@ export function isSpunkramSandboxBuyer(userId: number) {
   return actualAccountingCatalog().sandboxBuyerIds.includes(userId);
 }
 
-export async function spunkramSourceForBuyer(userId: number): Promise<AccountingSource> {
-  return isSpunkramSandboxBuyer(userId) ? { account: "spunkram", environment: "sandbox" } : accountingSource("spunkram");
+export function spunkramSourceForBuyer(userId: number): AccountingSource {
+  if (spunkramLocalSandbox || (spunkramCheckoutEnvironment === "production" && isSpunkramSandboxBuyer(userId))) {
+    return { account: "spunkram", environment: "sandbox" };
+  }
+  return { account: "default", environment: spunkramCheckoutEnvironment };
 }
 
 export const actualAccounting = createAccounting({

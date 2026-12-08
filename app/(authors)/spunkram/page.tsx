@@ -19,7 +19,7 @@ import { extraCheckoutBuyer } from "@/lib/spunkram-extra-checkout";
 import { isSpunkramSandboxBuyer, spunkramSourceForBuyer } from "@/lib/paddle-actual";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { PaddleProvider } from "@/lib/paddle";
-import { getSpunkramPaddleCredentials, isSpunkramCheckoutEnabled, spunkramLocalSandbox } from "@/lib/spunkram-paddle-credentials";
+import { getSpunkramCheckoutClientToken, isSpunkramCheckoutEnabled, spunkramLocalSandbox } from "@/lib/spunkram-paddle-credentials";
 
 function toProjectApp(product: Product): ProjectApp | null {
   const label = productSoftwareLabel(product);
@@ -65,15 +65,16 @@ export default async function HomePage({
 
   let extraCheckoutDialog = null;
   if (extraBuyerId !== null) {
-    const [source, user, storefrontEnabled] = await Promise.all([
-      spunkramSourceForBuyer(extraBuyerId), getSessionUser(), isSpunkramCheckoutEnabled(),
+    const source = spunkramSourceForBuyer(extraBuyerId);
+    const [user, storefrontEnabled] = await Promise.all([
+      getSessionUser(), isSpunkramCheckoutEnabled(),
     ]);
-    const packs = getSpunkramExtraGenPacks(source.environment);
+    const packs = getSpunkramExtraGenPacks(source.environment, source.account);
     extraCheckoutDialog = <SpunkramBuyExtraCredits buyerId={extraBuyerId} packs={packs} />;
     const usingParentCheckout = spunkramLocalSandbox ||
       (source.environment === "sandbox" ? user?.id === extraBuyerId && isSpunkramSandboxBuyer(extraBuyerId) : storefrontEnabled);
     if (!usingParentCheckout) {
-      const { clientToken } = await getSpunkramPaddleCredentials(source.environment, false);
+      const clientToken = await getSpunkramCheckoutClientToken(source.account, source.environment);
       extraCheckoutDialog = <PaddleProvider token={clientToken} environment={source.environment}>
         {extraCheckoutDialog}
       </PaddleProvider>;
