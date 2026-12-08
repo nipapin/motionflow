@@ -147,6 +147,7 @@ function videoFixture({ left = 3, premium = true, output = "https://example.test
     "@/lib/auth/resolve-request-user": { resolveRequestUser: async () => ({ id: 7, cepClient }), requestHasCepBearer: () => Boolean(cepClient) },
     "@/lib/replicate-auth": { getReplicateApiToken: () => "fixture-only" },
     "@/lib/replicate-usage-fetch": { trackedReplicateFetch: () => async () => { throw new Error("Unexpected network call"); } },
+    "@/lib/ai-generation-rate-limit": { limitAiGeneration: async () => null },
     "@/lib/creator-ai-generation-access": { requireCreatorAiForGeneration: async () => ({ ok: true }) },
     "@/lib/generations": {
       getGenerationsStatus: async () => status,

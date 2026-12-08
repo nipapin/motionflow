@@ -49,6 +49,7 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
   const charges = [];
   const status = { total_generations_left: left };
   const module = load(`../app/(main)/api/generations/${tool}/route.ts`, {
+    "@/lib/ai-generation-rate-limit": { limitAiGeneration: async () => null },
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, operation) => operation() },
     "node:crypto": crypto,
     "@/lib/replicate-usage-fetch": { trackedReplicateFetch: (_user, tool, runId) => usageRuns.push([tool, runId]) },

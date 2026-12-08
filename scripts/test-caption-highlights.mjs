@@ -79,9 +79,13 @@ test("oversized or invalid input is rejected before model work", () => {
     Array.from({ length: 41 }, () => ["a".repeat(1000)])]) assert.throws(() => analysis.validateHighlightSegments(input));
 });
 
-function route({ left = 3, authenticated = true, valid = true, consumeOk = true, timed = false, modelOutput, displaySegments } = {}) {
+function route({ left = 3, authenticated = true, valid = true, consumeOk = true, timed = false, modelOutput, displaySegments, rateLimited = null } = {}) {
   let models = 0, charges = [];
   const mod = load("../app/(main)/api/generations/caption-highlights/route.ts", {
+    "@/lib/ai-generation-rate-limit": { limitAiGeneration: async (accountId) => {
+      assert.equal(accountId, 7);
+      return rateLimited;
+    } },
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, operation) => operation() },
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     replicate: { default: class { async run(_model, { input }) {
@@ -108,6 +112,15 @@ test("successful AI highlighting consumes exactly one generation on the server",
   const r = route(); const response = await r.call([["meaningful"]]);
   assert.equal(response.status, 200); assert.equal(response.body.cost, 1);
   assert.deepEqual(r.metrics(), { models: 1, charges: [{ tool: "captions", cost: 1 }] });
+});
+
+test("AI highlighting returns the account rate limit before running a model or charging", async () => {
+  const rateLimited = new Response(null, { status: 429, headers: { "Retry-After": "42" } });
+  const r = route({ rateLimited });
+  const response = await r.call([["meaningful"]]);
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("Retry-After"), "42");
+  assert.deepEqual(r.metrics(), { models: 0, charges: [] });
 });
 
 const timedWords = Array.from({ length: 1501 }, (_, i) => ({ text: i < 2 ? "same" : "word", start: i * .1, end: i * .1 + .08 }));
@@ -202,6 +215,7 @@ function transcriptionRoute({ left = 3, highlights = true, valid = true, transla
   const words = [{ text: "same", start: .2, end: .4, type: "word", speaker_id: "a" },
     { text: " ", start: .4, end: .4, type: "spacing" }, { text: "same.", start: .5, end: .8, type: "word" }];
   const mod = load("../app/(main)/api/generations/captions/route.ts", {
+    "@/lib/ai-generation-rate-limit": { limitAiGeneration: async () => null },
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, operation) => operation() },
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     replicate: { default: class { async run(model, options) {

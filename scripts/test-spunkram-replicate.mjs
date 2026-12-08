@@ -68,6 +68,7 @@ const routes = ["captions", "chapters", "sections", "voiceover", "caption-highli
 function route(tool, user, env, extras = {}, globals = {}) {
   const clients = [];
   const api = load(`app/(main)/api/generations/${tool}/route.ts`, {
+    "@/lib/ai-generation-rate-limit": { limitAiGeneration: async () => null },
     "node:crypto": crypto,
     "@/lib/replicate-auth": load("lib/replicate-auth.ts", {}, env),
     "next/server": { NextResponse: { json: (body, opts) => ({ body, status: opts?.status ?? 200 }) } },
