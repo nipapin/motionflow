@@ -49,7 +49,13 @@ const nonnegative = (value: unknown): number | null => typeof value === "number"
 const tokenCount = (value: unknown) => {
   const number = nonnegative(value); return number !== null && Number.isSafeInteger(number) ? number : null;
 };
-function predictionTokens(prediction: Record<string, unknown>, metrics: Record<string, unknown>) {
+function predictionMetrics(prediction: Record<string, unknown>): Record<string, unknown> {
+  const { metrics } = prediction;
+  return metrics && typeof metrics === "object" ? metrics as Record<string, unknown> : {};
+}
+
+export function predictionTokens(prediction: Record<string, unknown>) {
+  const metrics = predictionMetrics(prediction);
   const count = (side: "input" | "output") =>
     tokenCount(metrics[`${side}_token_count`]) ??
     tokenCount(metrics[`token_${side}_count`]) ??
@@ -78,8 +84,8 @@ export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity, con
   if (typeof p.id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(p.id) ||
       typeof p.model !== "string" || !p.model || p.model.length > 255 ||
       !AI_STATUSES.includes(p.status as typeof AI_STATUSES[number]) || !date(p.created_at)) return false;
-  const metrics = p.metrics && typeof p.metrics === "object" ? p.metrics as Record<string, unknown> : {};
-  const [inputTokens, outputTokens] = predictionTokens(p, metrics);
+  const metrics = predictionMetrics(p);
+  const [inputTokens, outputTokens] = predictionTokens(p);
   await ensureAiUsageSchema();
   await getPool().execute(`INSERT INTO ai_usage_predictions
     (prediction_id, account_key, model, status, created_at, completed_at, predict_seconds,
@@ -107,7 +113,9 @@ export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity, con
     await getPool().execute(`INSERT IGNORE INTO ai_usage_tool_predictions (prediction_id, tool, operation_id) VALUES (?, ?, ?)`,
       [p.id, context.tool, context.operationId]);
   }
-  await saveAiBillingMetrics(p.id, metrics);
+  await saveAiBillingMetrics(p.id, metrics, user && p.status === "succeeded"
+    ? { model: p.model, inputTokens, outputTokens }
+    : undefined);
   return true;
 }
 

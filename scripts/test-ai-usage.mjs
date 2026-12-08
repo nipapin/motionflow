@@ -96,6 +96,38 @@ test("tracking preserves the response and attributes every prediction, even on s
   await tracked("https://replicate.delivery/result.png"); assert.equal(recorded.length, 1);
 });
 
+test("successful token-billed predictions with missing usage get one same-account detail read", async () => {
+  const calls = [], saved = [], billing = [];
+  const initial = { ...prediction, model: "google/gemini-3.5-flash", metrics: {} };
+  const full = { ...initial, metrics: {
+    token_input_count: 13, token_output_count: 998, predict_time: 9.692036014, total_time: 9.742922458,
+  } };
+  const context = { tool: "captions", operationId: "example-run" };
+  const load = loader({
+    "@/lib/replicate-request-queue": { queuedReplicateFetch: async (identity, url, init) => {
+      calls.push({ identity, url, init });
+      return Response.json(calls.length === 1 ? initial : full);
+    } },
+    "@/lib/db": { getPool: () => ({ query: async () => [], execute: async (sql, args) => {
+      if (sql.includes("INSERT INTO ai_usage_predictions")) saved.push(args);
+      if (sql.includes("INSERT INTO ai_usage_billing_metrics")) billing.push(JSON.parse(args[1]));
+      return [{}];
+    } }) },
+  }, env);
+  const { trackedReplicateFetch } = load("@/lib/replicate-usage-fetch");
+  const response = await trackedReplicateFetch({ id: 7, cepClient: "spunkram-cep" }, context.tool, context.operationId)(
+    "https://api.replicate.com/v1/models/google/gemini-3.5-flash/predictions",
+  );
+  assert.equal((await response.json()).id, "p123");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "https://api.replicate.com/v1/predictions/p123");
+  assert.equal(calls[1].init.headers.Authorization, "Bearer spunkram");
+  assert.deepEqual(saved.map(args => Array.from(args.slice(6, 10))), [
+    [null, null, null, null], [9.692036014, 9.742922458, 13, 998],
+  ]);
+  assert.deepEqual(billing, [{ estimated_cost_nano_usd: 9001500 }]);
+});
+
 test("a usage-storage failure never interrupts an otherwise successful generation", async () => {
   const response = Response.json(prediction);
   const { trackedReplicateFetch } = loader({
