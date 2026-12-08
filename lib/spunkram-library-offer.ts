@@ -17,10 +17,10 @@ export async function getSpunkramLibraryOffer(
   if (source.environment !== "production" || !priceId.startsWith("pri_")) return null;
 
   const [purchases] = await (connection ?? getPool()).execute<RowDataPacket[]>(
-    `SELECT 1 FROM sold_items
-     WHERE buyer_id = ? AND item_id IN (414, 1138) AND status = 1
-       AND sold_price > 0 AND \x60system\x60 NOT IN ('campaign', 'admin', 'gift', 'paddle_sandbox')
-     LIMIT 1`,
+    "SELECT 1 FROM sold_items " +
+      "WHERE buyer_id = ? AND item_id IN (414, 1138) AND status = 1 " +
+      "AND sold_price > 0 AND `system` NOT IN ('campaign', 'admin', 'gift', 'paddle_sandbox') " +
+      "LIMIT 1",
     [buyerId],
   );
   if (purchases.length === 0) return null;
