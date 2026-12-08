@@ -4,6 +4,7 @@ import { getActiveAuthorSubscription } from "@/lib/cep-entitlements";
 import { getMarketItemsByIds } from "@/lib/market-items";
 import { userOwnsItem } from "@/lib/purchases";
 import { productKind } from "@/lib/product-ui";
+import { SPUNKRAM_RESOLVE_ITEM_ID } from "@/lib/spunkram-projects";
 import { hasActiveMotionflowSubscription } from "@/lib/subscriptions";
 
 /**
@@ -30,6 +31,10 @@ export async function GET(req: NextRequest) {
   if (!product || product.files.no_file) {
     return NextResponse.json({ authenticated: true, canDownload: false });
   }
+  if (itemId === SPUNKRAM_RESOLVE_ITEM_ID) {
+    return NextResponse.json({ authenticated: true, canDownload: await userOwnsItem(user.id, itemId) });
+  }
+
   const isPaidStockAudio =
     product != null &&
     (productKind(product) === "stock-audio" || productKind(product) === "sound-fx");

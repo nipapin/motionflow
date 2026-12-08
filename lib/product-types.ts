@@ -1,6 +1,7 @@
 /** Row shape for `marketplace_items` (MySQL) — matches API/DB JSON. */
 export interface ProductFiles {
   no_file?: boolean;
+  no_video?: boolean;
   main?: string;
   image?: string;
   video?: string;

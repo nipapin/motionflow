@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { getActiveAuthorSubscription } from "@/lib/cep-entitlements";
+import { getSpunkramLibraryOffer } from "@/lib/spunkram-library-offer";
 import { getPool } from "@/lib/db";
 import { isSpunkramSandboxBuyer, spunkramSourceForBuyer } from "@/lib/paddle-actual";
 import { cancelCheckoutTransaction, createCheckoutTransaction, getTransaction } from "@/lib/paddle-api";
@@ -20,7 +21,7 @@ const attemptPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 async function checkout(request: Request, close: boolean) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const body = await request.json().catch(() => null) as { attemptId?: unknown; tier?: unknown; billing?: unknown } | null;
+  const body = await request.json().catch(() => null) as { attemptId?: unknown; tier?: unknown; billing?: unknown; expectLibraryOffer?: unknown } | null;
   const attemptId = body?.attemptId;
   if (typeof attemptId !== "string" || !attemptPattern.test(attemptId)) {
     return NextResponse.json({ error: "invalid_attempt" }, { status: 400 });
@@ -31,7 +32,11 @@ async function checkout(request: Request, close: boolean) {
   if (!close && !sandboxBuyer && !spunkramLocalSandbox && !await isSpunkramCheckoutEnabled()) {
     return NextResponse.json({ error: "checkout_disabled" }, { status: 403 });
   }
-  if (spunkramLocalSandbox && !sandboxBuyer) return NextResponse.json({ preview: true });
+  if (spunkramLocalSandbox && !sandboxBuyer) {
+    return body?.expectLibraryOffer === true
+      ? NextResponse.json({ error: "library_offer_unavailable" }, { status: 409 })
+      : NextResponse.json({ preview: true });
+  }
   if (!close && source.environment === "sandbox" && !sandboxBuyer) {
     return NextResponse.json({ error: "checkout_disabled" }, { status: 403 });
   }
@@ -55,6 +60,12 @@ async function checkout(request: Request, close: boolean) {
     if (!close && (await getActiveAuthorSubscription(user.id, SPUNKRAM_AUTHOR_ID, connection)).active) {
       return NextResponse.json({ error: "subscription_active" }, { status: 409 });
     }
+    const offer = !close && tier === "ai_toolkit" && billing === "yearly"
+      ? await getSpunkramLibraryOffer(user.id, source, priceId, connection)
+      : null;
+    if (!close && body?.expectLibraryOffer === true && !offer) {
+      return NextResponse.json({ error: "library_offer_unavailable" }, { status: 409 });
+    }
     const [[intent]] = await connection.execute<Intent[]>(
       "SELECT attempt_id, transaction_id, price_id, expires_at <= UTC_TIMESTAMP() AS expired FROM spunkram_checkout_intents WHERE buyer_id=? AND environment=?",
       key,
@@ -65,9 +76,12 @@ async function checkout(request: Request, close: boolean) {
       const transaction = await getTransaction(intent.transaction_id, source);
       if (transaction.status === "draft" || transaction.status === "ready") {
         if (!close && !intent.expired) {
-          return intent.attempt_id === attemptId && intent.price_id === priceId
-            ? NextResponse.json({ transactionId: intent.transaction_id })
-            : NextResponse.json({ error: "checkout_pending" }, { status: 409 });
+          if (intent.attempt_id !== attemptId || intent.price_id !== priceId) {
+            return NextResponse.json({ error: "checkout_pending" }, { status: 409 });
+          }
+          if ((transaction.discount_id ?? null) === (offer?.id ?? null)) {
+            return NextResponse.json({ transactionId: intent.transaction_id, libraryOfferApplied: !!offer });
+          }
         }
         const cancelled = await cancelCheckoutTransaction(intent.transaction_id, source);
         if (cancelled.status !== "canceled") return NextResponse.json({ error: "checkout_pending" }, { status: 409 });
@@ -93,7 +107,11 @@ async function checkout(request: Request, close: boolean) {
     const transaction = await createCheckoutTransaction(priceId, {
       buyer_id: String(user.id), author_id: String(SPUNKRAM_AUTHOR_ID), kind: "spunkram_subscription",
       billingPeriod: billing, tier,
-    }, source);
+    }, source, offer?.id);
+    if (offer && transaction.discount_id !== offer.id) {
+      await cancelCheckoutTransaction(transaction.id, source);
+      return NextResponse.json({ error: "library_offer_unavailable" }, { status: 409 });
+    }
     await connection.execute(
       `INSERT INTO spunkram_checkout_intents (buyer_id, environment, attempt_id, transaction_id, price_id, expires_at)
        VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP() + INTERVAL 20 MINUTE)
@@ -101,7 +119,7 @@ async function checkout(request: Request, close: boolean) {
        price_id=VALUES(price_id), expires_at=VALUES(expires_at)`,
       [...key, attemptId, transaction.id, priceId],
     );
-    return NextResponse.json({ transactionId: transaction.id });
+    return NextResponse.json({ transactionId: transaction.id, libraryOfferApplied: !!offer });
   } catch (error) {
     console.error("[spunkram] subscription checkout failed", error);
     return NextResponse.json({ error: "checkout_unavailable" }, { status: 503 });

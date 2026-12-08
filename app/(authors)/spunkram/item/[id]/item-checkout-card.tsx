@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Info } from "lucide-react";
 import { usePaddle } from "@/lib/paddle";
@@ -15,12 +15,10 @@ export function ItemCheckoutCard({
   itemId,
   basePrice,
   withoutProjectFile = false,
-  children,
 }: {
   itemId: number;
   basePrice: number;
   withoutProjectFile?: boolean;
-  children?: ReactNode;
 }) {
   const { paddle, subscribe } = usePaddle();
   const router = useRouter();
@@ -95,14 +93,14 @@ export function ItemCheckoutCard({
   };
 
   return (
-    <div className="flex flex-col py-2">
-      <div className="flex items-end gap-3">
-        <div className="min-w-24 flex-[0.8]">
-          <div className="text-sm text-muted">Price</div>
-          <div className="mt-1 text-3xl font-semibold text-foreground">{checkoutAmount === 0 ? "Free" : `$${checkoutAmount}`}</div>
+    <div className="space-y-3">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-end gap-x-4">
+        <div>
+          <div className="text-xs text-muted">Price</div>
+          <div className="mt-1 text-3xl font-semibold leading-10 text-foreground">{checkoutAmount === 0 ? "Free" : `$${checkoutAmount}`}</div>
         </div>
 
-        <div className="min-w-44 flex-[1.2] text-sm text-muted">
+        <div className="min-w-0 text-xs text-muted">
           <span className="inline-flex items-center gap-1.5">
             License type
             <span className="group/tooltip relative inline-flex items-center">
@@ -131,7 +129,7 @@ export function ItemCheckoutCard({
             disabled={isOpening}
             onValueChange={(value) => setLicenseType(value as SpunkramLicenseType)}
           >
-            <SelectTrigger className="mt-1.5 !h-8 w-full rounded-lg border-white/12 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),rgba(255,255,255,0.02))] px-2.5 !py-1 text-xs font-medium text-foreground shadow-[inset_0_1px_0_0_rgb(255_255_255/0.14)] focus-visible:border-brand-500/70 focus-visible:ring-brand-500/20 data-placeholder:text-foreground">
+            <SelectTrigger aria-label="License type" className="mt-1 !h-10 w-full rounded-lg border-white/12 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),rgba(255,255,255,0.02))] px-2.5 !py-1 text-xs font-medium text-foreground shadow-[inset_0_1px_0_0_rgb(255_255_255/0.14)] focus-visible:border-brand-500/70 focus-visible:ring-brand-500/20 data-placeholder:text-foreground">
               <SelectValue placeholder="Select license" />
             </SelectTrigger>
             <SelectContent
@@ -152,23 +150,19 @@ export function ItemCheckoutCard({
         </div>
       </div>
 
-      {children}
-      <div className="pt-4">
-      <button
-        type="button"
-        onClick={openCheckout}
-        disabled={isOpening}
-        className="inline-flex w-full items-center justify-center rounded-xl bg-brand-violet px-4 py-2.5 text-sm font-semibold text-white shadow-[0_14px_28px_-16px_rgb(110_60_255/0.92)] transition-all hover:bg-brand-violet-hover disabled:cursor-not-allowed disabled:opacity-60"
-      >
-        {isOpening ? "Opening secure checkout..." : "Buy now"}
-      </button>
-      {!withoutProjectFile ? (
-        <p className="mt-2 text-center text-[11px] text-muted">
-          One-time purchase. Start using this pack in minutes.
-        </p>
-      ) : null}
-
-      {feedback ? <p className="mt-3 text-xs text-muted">{feedback}</p> : null}
+      <div>
+        <button
+          type="button"
+          onClick={openCheckout}
+          disabled={isOpening}
+          className="inline-flex w-full items-center justify-center rounded-xl bg-brand-violet px-4 py-2.5 text-sm font-semibold text-white shadow-[0_14px_28px_-16px_rgb(110_60_255/0.92)] transition-all hover:bg-brand-violet-hover disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isOpening ? "Opening secure checkout..." : "Buy now"}
+        </button>
+        {!withoutProjectFile && (
+          <p className="mt-2 text-center text-[11px] text-muted">One-time purchase</p>
+        )}
+        {feedback && <p className="mt-2 text-xs text-muted">{feedback}</p>}
       </div>
     </div>
   );

@@ -375,6 +375,28 @@ export async function getTransaction(
   );
 }
 
+type PaddleCheckoutDiscount = {
+  status: string;
+  type: string;
+  amount: string;
+  recur: boolean;
+  enabled_for_checkout: boolean;
+  restrict_to: string[] | null;
+  expires_at: string | null;
+  usage_limit: number | null;
+  times_used: number;
+};
+
+export function getCheckoutDiscount(
+  id: string,
+  source: { account: PaddleApiAccount; environment: SpunkramPaddleEnvironment },
+) {
+  return paddleFetch<PaddleCheckoutDiscount>(`/discounts/${encodeURIComponent(id)}`, {
+    ...source,
+    signal: AbortSignal.timeout(5_000),
+  });
+}
+
 export function createCheckoutTransaction(
   priceId: string,
   customData: Record<string, unknown>,

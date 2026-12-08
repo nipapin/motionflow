@@ -1,4 +1,4 @@
-export type ProjectApp = "Premiere Pro" | "After Effects";
+export type ProjectApp = "Premiere Pro" | "After Effects" | "DaVinci Resolve";
 
 export type Project = {
   id: string;

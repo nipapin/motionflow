@@ -50,7 +50,10 @@ function tierDisplayPrice(tier: SpunkramSubscriptionTier, billing: BillingPeriod
   };
 }
 
-export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "unavailable" }) {
+export function Pricing({ currentPlan, libraryOfferPercent }: {
+  currentPlan: SpunkramCurrentPlan | "unavailable";
+  libraryOfferPercent?: number;
+}) {
   const { language, t } = useSpunkramLanguage();
   const router = useRouter();
   const { paddle, ready, subscribe } = usePaddle();
@@ -139,7 +142,10 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
       const attemptId = crypto.randomUUID();
       const response = await fetch("/api/spunkram/subscription-checkout", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attemptId, tier: tierId, billing }),
+        body: JSON.stringify({
+          attemptId, tier: tierId, billing,
+          expectLibraryOffer: !!libraryOfferPercent && tierId === "ai_toolkit" && billing === "yearly",
+        }),
       });
       const result = await response.json();
       if (result.error === "subscription_active") {
@@ -151,6 +157,12 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
       if (result.error === "checkout_pending") {
         setOpeningTier(null);
         toast.info("A Spunkram checkout is already open. Finish or close it before trying again.");
+        return;
+      }
+      if (result.error === "library_offer_unavailable") {
+        setOpeningTier(null);
+        router.refresh();
+        toast.info(t("Your offer has changed. Review the price and try again."));
         return;
       }
       if (!response.ok) throw new Error(result.error ?? "Could not start checkout");
@@ -165,6 +177,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
           displayMode: "overlay",
           theme: "light",
           allowLogout: false,
+          ...(result.libraryOfferApplied ? { allowDiscountRemoval: false, showAddDiscounts: false } : {}),
         },
         customer: { email: user.email ?? undefined },
         ...(result.transactionId ? { transactionId: result.transactionId } : {
@@ -226,7 +239,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
   return (
     <section
       id="pricing"
-      className="relative overflow-hidden py-24 sm:py-28"
+      className="relative scroll-mt-20 overflow-hidden py-24 sm:py-28"
     >
       <div
         className="pricing-section-ambient pointer-events-none absolute left-1/2 top-[46%] z-0 h-[min(28rem,88vw)] w-[min(48rem,130vw)] -translate-x-1/2 -translate-y-1/2 opacity-80 light:opacity-55"
@@ -283,6 +296,8 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
             const tier = spunkramSubscriptionTiers.find((t) => t.id === tierId);
             if (!tier) return null;
             const { amount, billingNote, billingAmount } = tierDisplayPrice(tier, billing);
+            const offerPercent = !plan && tier.id === "ai_toolkit" && billing === "yearly" ? libraryOfferPercent : undefined;
+            const firstYearPrice = offerPercent ? Math.round(tier.yearlyPrice * (100 - offerPercent)) / 100 : undefined;
             const isOpening = openingTier === tier.id;
             const isFree = tier.id === "free";
             const isCurrent = plan?.tier === tier.id && (!plan.billing || plan.billing === billing);
@@ -312,21 +327,38 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
                       <h3 className="text-xl font-semibold tracking-tight text-foreground">
                         <SpunkramText>{tier.name}</SpunkramText>
                       </h3>
-                      <p className="mt-1 text-sm text-muted"><SpunkramText values={{ amount: billingAmount ?? "" }}>{billingNote}</SpunkramText></p>
+                      <p className="mt-1 text-sm text-muted">
+                        {firstYearPrice === undefined ? (
+                          <SpunkramText values={{ amount: billingAmount ?? "" }}>{billingNote}</SpunkramText>
+                        ) : (
+                          <><del className="mr-1.5">{billingAmount}</del><SpunkramText values={{ amount: `$${firstYearPrice.toFixed(2)}` }}>{"${amount} for the first year"}</SpunkramText></>
+                        )}
+                      </p>
                     </div>
                     {billing === "yearly" && tier.savings && (
-                      <span className="shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-brand-500/10 text-brand-500 border border-brand-500/25">
-                        {tier.savings}
+                      <span className="shrink-0 rounded-full border border-brand-500/25 bg-brand-500/10 px-2.5 py-1 text-[11px] font-semibold text-brand-500">
+                        {offerPercent ? `−${offerPercent}%` : tier.savings}
                       </span>
                     )}
                   </div>
 
                   <div className="mt-7 flex items-end gap-2">
                     <span className="text-5xl font-semibold tracking-tight text-foreground tabular-nums leading-none">
-                      {isFree ? t("Free") : `$${amount.toFixed(1)}`}
+                      {isFree ? t("Free") : firstYearPrice === undefined ? `$${amount.toFixed(1)}` : `$${(firstYearPrice / 12).toFixed(2)}`}
                     </span>
                     {!isFree && <span className="pb-1 text-sm text-subtle"><SpunkramText>{"/ month"}</SpunkramText></span>}
                   </div>
+
+                  {offerPercent && (
+                    <div className="mt-3 text-sm">
+                      <p className="font-semibold text-brand-300">
+                        <SpunkramText values={{ percent: String(offerPercent) }}>{"Your personal ${percent}% discount"}</SpunkramText>
+                      </p>
+                      <p className="mt-1 text-muted">
+                        <SpunkramText values={{ amount: billingAmount ?? "" }}>{"Renews at ${amount}/year"}</SpunkramText>
+                      </p>
+                    </div>
+                  )}
 
                   <div className="mt-7 border-t border-line/60" />
 

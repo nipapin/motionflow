@@ -74,6 +74,7 @@ export function normalizeProductFiles(files: Product["files"] | string | null | 
   const o = obj as Record<string, unknown>;
   return {
     no_file: o.no_file === true,
+    no_video: o.no_video === true,
     main: typeof o.main === "string" ? o.main : undefined,
     image: typeof o.image === "string" ? o.image : undefined,
     video: typeof o.video === "string" ? o.video : undefined,
@@ -170,13 +171,18 @@ export function productThumbnailUrl(product: Product): string {
 }
 
 /**
- * URL for `<video src>` on hover: first usable among `files.video`, `files.main`, `files.image`.
+ * URL for `<video src>` on hover. Legacy items can fall back to `files.main` or `files.image`.
  * Path: `{cdn}/public/market/preview/{id}/{slug-or-slug.ext}` — extension from the slug when present,
  * else `.mp4`. Raster-only filenames (`.jpg` / `.png` / …) are skipped for `<video>`.
  */
-export function productCardVideoSrc(product: Product): string | undefined {
+export function productCardVideoSrc(
+  product: Product,
+  { allowLegacyFileFallback = true }: { allowLegacyFileFallback?: boolean } = {},
+): string | undefined {
   const f = normalizeProductFiles(product.files);
-  for (const slug of [f.video, f.main, f.image]) {
+  if (f.no_video) return undefined;
+  const candidates = allowLegacyFileFallback ? [f.video, f.main, f.image] : [f.video];
+  for (const slug of candidates) {
     if (!slug) continue;
     if (slug.startsWith("http://") || slug.startsWith("https://")) {
       if (allowedAssetHttpUrl(slug)) return slug;
@@ -238,6 +244,7 @@ export function productAudioDurationSeconds(product: Product): number | undefine
 }
 
 export function productPreviewVideoUrl(product: Product): string | undefined {
+  if (product.files?.no_video) return undefined;
   if (product.youtube_preview) {
     const id = extractYoutubeId(product.youtube_preview);
     if (id) return `https://www.youtube.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}`;

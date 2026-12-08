@@ -58,6 +58,26 @@ test('fileless metadata survives parsing and preserves Paddle checkout configura
   const { normalizeProductFiles } = loader()('@/lib/product-ui');
   assert.equal(normalizeProductFiles(fileless.files).no_file, true);
 });
+test('Spunkram previews honor no_video and never infer a video from an image-only item', async () => {
+  const coverOnly = { ...publicItem, files: '{"image":"cover"}' };
+  const disabled = { ...coverOnly, id: 2, files: '{"image":"cover","video":"trailer","no_video":true}', youtube_preview: 'dQw4w9WgXcQ' };
+  const withPreview = { ...coverOnly, id: 3, files: '{"image":"cover","video":"trailer"}' };
+  const load = loader({ '@/lib/db': { getMysqlPool: () => ({
+    query: async () => [[coverOnly, disabled, withPreview]],
+  }) } });
+  const { getSpunkramStorefrontItems } = load('@/lib/market-items');
+  const { productCardVideoSrc, productPreviewVideoUrl } = load('@/lib/product-ui');
+  const [still, hidden, playable] = await getSpunkramStorefrontItems();
+  const onlyExplicit = { allowLegacyFileFallback: false };
+
+  assert.equal(productCardVideoSrc(still, onlyExplicit), undefined);
+  assert.match(productCardVideoSrc(still), /cover\.mp4$/);
+  assert.equal(hidden.files.no_video, true);
+  assert.equal(productCardVideoSrc(hidden), undefined);
+  assert.equal(productPreviewVideoUrl(hidden), undefined);
+  assert.match(productCardVideoSrc(playable, onlyExplicit), /trailer\.mp4$/);
+});
+
 function guardedRoutes(product) {
   let mutations = 0;
   const user = { id: 42, access: 2 };
@@ -135,4 +155,35 @@ test('extension notification gives an install action without starting a download
   assert.equal(messages.length, 1);
   assert.equal(messages[0].title, 'Available only in Spunkram Library');
   assert.equal(messages[0].options.action.label, 'Get the extension');
+});
+
+test('the standalone DaVinci Resolve pack requires individual ownership for downloads', async () => {
+  const itemId = 3114;
+  const item = { ...publicItem, id: itemId, author_id: 1691, files: {}, price: 49 };
+  let owns = false;
+  const irrelevant = () => assert.fail('Subscriptions must not grant the separately sold pack');
+  const load = loader({
+    'next/server': { NextResponse: { json: (body, init) => ({ body, status: init?.status ?? 200 }) } },
+    '@/lib/auth/resolve-request-user': { requestHasCepBearer: () => true, resolveRequestUser: async () => ({ id: 42 }) },
+    '@/lib/market-items': { getMarketItemsByIds: async () => [item] },
+    '@/lib/purchases': { userOwnsItem: async () => owns },
+    '@/lib/db': {}, '@/lib/motionflow-urls': {}, '@/lib/motionflow-upstream-download': {},
+    '@/lib/marketplace-r2-presign': {}, '@/lib/marketplace-download-rate-limit': {},
+    '@/lib/product-ui': { productKind: () => 'template' },
+    '@/lib/subscriptions': { hasActiveMotionflowSubscription: irrelevant },
+    '@/lib/cep-entitlements': { getActiveAuthorSubscription: irrelevant },
+    '@/lib/user-activity': { withDownloadActivity: (_params, download) => download({}) },
+  });
+  const canDownload = load('@/app/(main)/api/me/can-download/route').GET;
+  const request = { nextUrl: new URL(`http://localhost/?itemId=${itemId}`) };
+  assert.equal((await canDownload(request)).body.canDownload, false);
+
+  const download = await load('@/app/(main)/api/download/[itemId]/route').GET(
+    {}, { params: Promise.resolve({ itemId: String(itemId) }) },
+  );
+  assert.equal(download.status, 403);
+  assert.equal(download.body.error, 'NOT_OWNED');
+
+  owns = true;
+  assert.equal((await canDownload(request)).body.canDownload, true);
 });

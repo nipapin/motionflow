@@ -8,8 +8,13 @@ import Link from "next/link";
 import { projects as fallbackProjects, plans, type Project, type ProjectApp } from "@/lib/data";
 import { cn } from "@/lib/cn";
 
+const appAbbreviations: Record<ProjectApp, string> = {
+  "Premiere Pro": "Pr",
+  "After Effects": "Ae",
+  "DaVinci Resolve": "Dr",
+};
+
 function AppIcon({ app }: { app: ProjectApp }) {
-  const isPr = app === "Premiere Pro";
   return (
     <span
       className={cn(
@@ -18,7 +23,7 @@ function AppIcon({ app }: { app: ProjectApp }) {
       )}
       aria-hidden="true"
     >
-      {isPr ? "Pr" : "Ae"}
+      {appAbbreviations[app]}
     </span>
   );
 }
@@ -29,7 +34,10 @@ const filters = [
   { id: "After Effects" as ProjectApp, label: "After Effects" },
 ] as const;
 
-function ProjectCard({ project }: { project: Project }) {
+function ProjectCard({ project, includedInSubscription = true }: {
+  project: Project;
+  includedInSubscription?: boolean;
+}) {
   const { t } = useSpunkramLanguage();
   const [previewing, setPreviewing] = useState(false);
   const titleBlock = (
@@ -62,10 +70,10 @@ function ProjectCard({ project }: { project: Project }) {
       )}
       <div className="absolute top-3 right-3 z-10">
         <span
-          title={t("Included in subscription")}
+          title={t(includedInSubscription ? "Included in subscription" : "Sold separately")}
           className="inline-flex items-center gap-1 text-[10px] font-medium bg-brand-violet-soft backdrop-blur px-2 py-1 rounded-md text-white shadow-[inset_0_1px_0_0_rgb(255_255_255/0.2)]"
         >
-          <svg
+          {includedInSubscription && <svg
             className="w-3 h-3"
             viewBox="0 0 20 20"
             fill="none"
@@ -75,7 +83,9 @@ function ProjectCard({ project }: { project: Project }) {
             strokeLinejoin="round"
           >
             <path d="M4 10l4 4 8-8" />
-          </svg><SpunkramText>{"In subscription"}</SpunkramText></span>
+          </svg>}
+          <SpunkramText>{includedInSubscription ? "In subscription" : "Sold separately"}</SpunkramText>
+        </span>
       </div>
     </div>
   );
@@ -143,7 +153,7 @@ function SubscriptionBanner() {
             </svg>
           </div>
           <div>
-            <h3 className="text-base font-semibold text-foreground sm:text-lg"><SpunkramText>{"All projects in one subscription"}</SpunkramText></h3>
+            <h3 className="text-base font-semibold text-foreground sm:text-lg"><SpunkramText>{"All Adobe projects in one subscription"}</SpunkramText></h3>
             <p className="mt-1 text-sm text-muted"><SpunkramText>{"Instant access to the entire library · new packs added monthly · cancel anytime."}</SpunkramText></p>
           </div>
         </div>
@@ -194,7 +204,7 @@ export function Projects({ projects = fallbackProjects }: { projects?: Project[]
               <a
                 href="#pricing"
                 className="text-foreground underline decoration-line-strong underline-offset-4 hover:decoration-foreground"
-              ><SpunkramText>{"unlock every project"}</SpunkramText></a>{" "}<SpunkramText>{"with a subscription."}</SpunkramText></p>
+              ><SpunkramText>{"unlock the Adobe library"}</SpunkramText></a>{" "}<SpunkramText>{"with a subscription."}</SpunkramText></p>
           </div>
 
           <div className="relative z-[2] inline-flex items-center gap-0.5 self-start rounded-lg p-0.5 card md:self-end pointer-events-auto">
@@ -223,6 +233,24 @@ export function Projects({ projects = fallbackProjects }: { projects?: Project[]
           {filtered.map((p) => (
             <ProjectCard key={p.id} project={p} />
           ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function OtherProjects({ project }: { project: Project }) {
+  return (
+    <section id="other-projects" className="relative pb-20 pt-8">
+      <div className="mx-auto max-w-7xl px-5 sm:px-8">
+        <h2 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          <SpunkramText>{"Other projects"}</SpunkramText>
+        </h2>
+        <p className="mt-2 text-muted">
+          <SpunkramText>{"The DaVinci Resolve pack is a separate one-time purchase."}</SpunkramText>
+        </p>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <ProjectCard project={project} includedInSubscription={false} />
         </div>
       </div>
     </section>

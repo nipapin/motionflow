@@ -1,15 +1,11 @@
 import { SpunkramProjectPreview } from "@/components/spunkram-project-preview";
+import { CalendarDays, FileArchive, Monitor, RefreshCw, Scaling } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import type { LucideIcon } from "lucide-react";
-import {
-  FileArchive,
-  Puzzle,
-  ScanText,
-} from "lucide-react";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { getSpunkramStorefrontItems } from "@/lib/market-items";
 import { productPreviewVideoUrl, productCardVideoSrc, productThumbnailUrl } from "@/lib/product-ui";
+import { SPUNKRAM_RESOLVE_ITEM_ID } from "@/lib/spunkram-projects";
 import { resolveItemShowcasePrefix } from "@/lib/item-showcase-source";
 import {
   getItemShowcaseCategories,
@@ -22,26 +18,6 @@ import { ItemCheckoutCard } from "@/app/(authors)/spunkram/item/[id]/item-checko
 import { ItemShowcase } from "@/app/(authors)/spunkram/item/[id]/item-showcase";
 
 const SPUNKRAM_AUTHOR_ID = 1691;
-
-type SpunkramHostApp = "premiere-pro" | "after-effects" | "davinci-resolve";
-
-type ItemDetail =
-  | { label: string; value: string; variant: "lucide"; icon: LucideIcon }
-  | { label: string; value: string; variant: "host"; host: SpunkramHostApp };
-
-function HostAppMark({ host }: { host: SpunkramHostApp }) {
-  const abbr =
-    host === "premiere-pro" ? "Pr" : host === "after-effects" ? "Ae" : "Dr";
-
-  return (
-    <span
-      className="shrink-0 text-xs font-semibold leading-none tracking-tight text-[rgb(var(--muted))]"
-      aria-hidden="true"
-    >
-      {abbr}
-    </span>
-  );
-}
 
 function stripScripts(html: string): string {
   return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "");
@@ -75,12 +51,16 @@ function readAttribute(
   return null;
 }
 
-function toYesNo(value: string | null, fallback = "—"): string {
-  if (!value) return fallback;
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "1" || normalized === "yes" || normalized === "true") return "Yes";
-  if (normalized === "0" || normalized === "no" || normalized === "false") return "No";
-  return fallback;
+const projectDateFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+function formatProjectDate(value: string): string | null {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? projectDateFormat.format(timestamp).replaceAll("/", ".") : null;
 }
 
 type Showcase = {
@@ -130,69 +110,21 @@ export default async function SpunkramItemPage({
     .filter(Boolean)
     .slice(0, 12);
   const previewImage = productThumbnailUrl(item) || "/project-cover.png";
+  const version = readAttribute(item.attributes, "current_version") ?? item.version;
+  const publishDates = [formatProjectDate(item.created_at), formatProjectDate(item.updated_at)];
+  const technicalDetails = item.id === SPUNKRAM_RESOLVE_ITEM_ID ? [
+    { label: "DaVinci Resolve version", value: readAttribute(item.attributes, "davinci_version"), icon: Monitor },
+    { label: "Resolution", value: readAttribute(item.attributes, "resolution"), icon: Scaling },
+    { label: "File size", value: readAttribute(item.attributes, "file_size"), icon: FileArchive },
+    { label: "Updated version", value: version, icon: RefreshCw },
+    {
+      label: "Published / Updated",
+      value: publishDates.some(Boolean) ? publishDates.map((date) => date ?? "—").join(" / ") : null,
+      icon: CalendarDays,
+    },
+  ].filter(({ value }) => value) : [];
+
   const indexCategory = (item.index_category_slug ?? "").toLowerCase();
-  const details: ItemDetail[] = (() => {
-    if (indexCategory === "after-effects") {
-      return [
-        {
-          label: "Software version",
-          value: readAttribute(item.attributes, "ae_version") ?? "—",
-          variant: "host",
-          host: "after-effects",
-        },
-        {
-          label: "Required plugins",
-          value: readAttribute(item.attributes, "req_plugins") ?? "No",
-          variant: "lucide",
-          icon: Puzzle,
-        },
-        {
-          label: "Universal expressions",
-          value: toYesNo(readAttribute(item.attributes, "universal_expr"), "No"),
-          variant: "lucide",
-          icon: ScanText,
-        },
-        {
-          label: "File size",
-          value: readAttribute(item.attributes, "file_size") ?? "—",
-          variant: "lucide",
-          icon: FileArchive,
-        },
-      ];
-    }
-
-    if (indexCategory === "davinci-resolve") {
-      return [
-        {
-          label: "Software version",
-          value: readAttribute(item.attributes, "davinci_version") ?? "—",
-          variant: "host",
-          host: "davinci-resolve",
-        },
-        {
-          label: "File size",
-          value: readAttribute(item.attributes, "file_size") ?? "—",
-          variant: "lucide",
-          icon: FileArchive,
-        },
-      ];
-    }
-
-    return [
-      {
-        label: "Software version",
-        value: readAttribute(item.attributes, "pr_version") ?? "—",
-        variant: "host",
-        host: "premiere-pro",
-      },
-      {
-        label: "File size",
-        value: readAttribute(item.attributes, "file_size") ?? "—",
-        variant: "lucide",
-        icon: FileArchive,
-      },
-    ];
-  })();
   const showSubscriptionPromo =
     indexCategory === "premiere-pro" || indexCategory === "after-effects";
 
@@ -214,72 +146,104 @@ export default async function SpunkramItemPage({
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-foreground">
               {item.name}
             </h1>
-            {readAttribute(item.attributes, "current_version") && (
+            {version && (
               <span className="shrink-0 text-sm font-medium text-muted">
-                v {readAttribute(item.attributes, "current_version")}
+                v {version}
               </span>
             )}
           </section>
 
           <section className="card overflow-hidden rounded-2xl">
             <div className="p-3 sm:p-4">
-<SpunkramProjectPreview image={previewImage} video={productPreviewVideoUrl(item) || productCardVideoSrc(item)} name={item.name} />
+              <SpunkramProjectPreview
+                image={previewImage}
+                video={productPreviewVideoUrl(item) || productCardVideoSrc(item, { allowLegacyFileFallback: false })}
+                name={item.name}
+              />
             </div>
           </section>
         </div>
 
         <div className="space-y-4">
-          <Link
-            href="/spunkram"
-            className="group flex items-center gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 p-4 transition-colors hover:border-brand-500/60 hover:bg-brand-500/15"
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/assets/spunkram-nav.svg" alt="" className="h-11 w-11 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-foreground">Works with Spunkram Library</p>
-              <p className="mt-1 text-xs leading-relaxed text-muted">Use this project inside the Spunkram Library extension.</p>
-            </div>
-            <span aria-hidden="true" className="shrink-0 text-brand-400 transition-transform group-hover:translate-x-1">→</span>
-          </Link>
-          <aside className="card rounded-2xl px-5 py-3 sm:px-6 sm:py-3">
-            <ItemCheckoutCard
-              itemId={item.id}
-              basePrice={item.price}
-              withoutProjectFile={item.files.no_file === true}
+          {showSubscriptionPromo && (
+            <Link
+              href="/spunkram"
+              className="group flex items-center gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 p-4 transition-colors hover:border-brand-500/60 hover:bg-brand-500/15"
             >
-            <dl className="mt-3 space-y-1.5 text-sm">
-              {details.filter((detail) => detail.label !== "Software version" && detail.label !== "File size").map((detail) => (
-                <div key={detail.label} className="flex items-start justify-between gap-4">
-                  <dt className="inline-flex items-center gap-2 text-muted">
-                    {detail.variant === "host" ? (
-                      <HostAppMark host={detail.host} />
-                    ) : (
-                      <detail.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{detail.label}</span>
-                  </dt>
-                  <dd className="text-right text-foreground">{detail.value}</dd>
-                </div>
-              ))}
-            </dl>
-            </ItemCheckoutCard>
-
-            {!showSubscriptionPromo && tags.length > 0 ? (
-              <div className="mt-5 border-t border-white/10 pt-4">
-                <div className="text-xs uppercase tracking-wide text-muted">Tags</div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-foreground"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/assets/spunkram-nav.svg" alt="" className="h-11 w-11 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-foreground">Works with Spunkram Library</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted">Use this project inside the Spunkram Library extension.</p>
               </div>
-            ) : null}
-          </aside>
+              <span aria-hidden="true" className="shrink-0 text-brand-400 transition-transform group-hover:translate-x-1">→</span>
+            </Link>
+          )}
+          {item.price === 0 ? (
+            <aside className="card rounded-2xl px-5 py-5 sm:px-6">
+              <h2 className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold text-foreground">
+                This project is{" "}
+                <strong className="rounded-md border border-brand-500/40 bg-brand-500/15 px-2 py-0.5 text-xl font-extrabold uppercase text-brand-300">
+                  free
+                </strong>
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                Install the Spunkram Library extension to start using this project.
+              </p>
+              <Link
+                href="/spunkram#download"
+                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-violet px-4 py-2.5 text-sm font-semibold text-white shadow-[0_14px_28px_-16px_rgb(110_60_255/0.92)] transition-all hover:bg-brand-violet-hover"
+              >
+                Download Spunkram Library
+                <span aria-hidden="true">→</span>
+              </Link>
+            </aside>
+          ) : (
+            <aside className="card rounded-2xl p-4 sm:p-5">
+              <ItemCheckoutCard
+                itemId={item.id}
+                basePrice={item.price}
+                withoutProjectFile={item.files.no_file === true}
+              />
+
+              {item.id !== SPUNKRAM_RESOLVE_ITEM_ID && !showSubscriptionPromo && tags.length > 0 ? (
+                <div className="mt-5 border-t border-white/10 pt-4">
+                  <div className="text-xs uppercase tracking-wide text-muted">Tags</div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-foreground"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </aside>
+          )}
+
+          {technicalDetails.length > 0 && (
+            <section className="card rounded-2xl p-4 sm:p-5" aria-labelledby="technical-details">
+              <h2 id="technical-details" className="text-base font-semibold text-foreground">
+                Technical details
+              </h2>
+              <dl className="mt-2 divide-y divide-line/60 text-sm">
+                {technicalDetails.map(({ label, value, icon: Icon }) => (
+                  <div key={label} className="flex items-start justify-between gap-3 py-2.5 last:pb-0">
+                    <dt className="flex items-start gap-2 text-muted">
+                      <Icon className="mt-0.5 size-4 shrink-0 text-brand-400" aria-hidden="true" />
+                      {label}
+                    </dt>
+                    <dd className="min-w-0 max-w-[53%] text-right font-medium tabular-nums text-foreground">
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
 
           {showSubscriptionPromo ? (
             <section className="card rounded-2xl border border-brand-500/30 bg-[linear-gradient(180deg,rgba(110,60,255,0.16),rgba(110,60,255,0.06))] px-4 py-4 shadow-[inset_0_1px_0_0_rgb(255_255_255/0.12)]">

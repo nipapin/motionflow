@@ -17,6 +17,7 @@ import {
 import { getPresignedMarketplaceDownloadUrl } from "@/lib/marketplace-r2-presign";
 import { checkMarketplaceDownloadRateLimit } from "@/lib/marketplace-download-rate-limit";
 import { productKind } from "@/lib/product-ui";
+import { SPUNKRAM_RESOLVE_ITEM_ID } from "@/lib/spunkram-projects";
 import { hasActiveMotionflowSubscription } from "@/lib/subscriptions";
 import { getActiveAuthorSubscription } from "@/lib/cep-entitlements";
 import { withDownloadActivity } from "@/lib/user-activity";
@@ -85,16 +86,17 @@ export async function GET(
     userId: user.id, action: "marketplace_download", resourceType: "marketplace_item",
     resourceId: itemId, resourceName: product.name, source: apiClient ? "extension" : "web",
   }, async (activity) => {
+    const soldSeparately = itemId === SPUNKRAM_RESOLVE_ITEM_ID;
     const [subOk, owns, authorSub] = await Promise.all([
-      hasActiveMotionflowSubscription(user.id),
+      soldSeparately ? false : hasActiveMotionflowSubscription(user.id),
       userOwnsItem(user.id, itemId),
-      getActiveAuthorSubscription(user.id, product.author_id),
+      soldSeparately ? { active: false } : getActiveAuthorSubscription(user.id, product.author_id),
     ]);
 
     const isPaidStockAudio =
       productKind(product) === "stock-audio" || productKind(product) === "sound-fx";
     const freePack =
-      !isPaidStockAudio &&
+      !soldSeparately && !isPaidStockAudio &&
       (product.discount_price != null
         ? Number(product.discount_price)
         : Number(product.price)) <= 0;
@@ -105,12 +107,12 @@ export async function GET(
         return NextResponse.json(
           {
             error: "NOT_OWNED",
-            message: "Motion Flow Creator subscription or purchase required",
+            message: soldSeparately ? "An individual purchase is required" : "Motion Flow Creator subscription or purchase required",
           },
           { status: 403 },
         );
       }
-      return redirectRelative("/pricing");
+      return redirectRelative(soldSeparately ? `/spunkram/item/${itemId}` : "/pricing");
     }
 
     if (extension) {
