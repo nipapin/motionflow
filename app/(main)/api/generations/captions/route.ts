@@ -1,3 +1,4 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { randomUUID } from "node:crypto";
 import { aiAccountForUser } from "@/lib/ai-usage-shared";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
@@ -8,7 +9,6 @@ import { withOdinAiOperation } from "@/lib/odin-ai-operations";
 import Replicate from "replicate";
 import {
   bearerFromRequest,
-  identityFromFormData,
   requireCaptionsAuth,
 } from "@/lib/auth/resolve-captions-user";
 import { GENERATION_LIMIT_REACHED_CODE } from "@/lib/ai-generation-gate";
@@ -422,6 +422,11 @@ function withTranslatedWords(
 
 export async function POST(req: NextRequest) {
   try {
+    const access = await requireCaptionsAuth({ bearer: bearerFromRequest(req) });
+    if (!access.ok) return access.response;
+    const rateLimited = await limitAiGeneration(access.user.id);
+    if (rateLimited) return rateLimited;
+
     const form = await req.formData().catch(() => null);
     if (!form) {
       return NextResponse.json(
@@ -429,12 +434,6 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
-
-    const access = await requireCaptionsAuth({
-      ...identityFromFormData(form),
-      bearer: bearerFromRequest(req),
-    });
-    if (!access.ok) return access.response;
     if (!isMeteredCaptionsUser(access.user)) return billableAccountRequiredResponse();
 
     const replicateApiToken = getReplicateApiToken(access.user);

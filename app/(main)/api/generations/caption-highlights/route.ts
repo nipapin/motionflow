@@ -1,3 +1,4 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -18,6 +19,8 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireCaptionsAuth({ bearer: bearerFromRequest(req) });
     if (!auth.ok) return auth.response;
+    const rateLimited = await limitAiGeneration(auth.user.id);
+    if (rateLimited) return rateLimited;
     if (!isMeteredCaptionsUser(auth.user)) return billableAccountRequiredResponse();
     const body = await req.json().catch(() => null);
     return await withOdinAiOperation(req, auth.user, "caption_highlights", body, () => withGenerationActivity(auth.user, "caption_highlights", async () => {

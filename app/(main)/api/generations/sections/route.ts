@@ -1,3 +1,4 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -5,7 +6,6 @@ import { withGenerationActivity } from "@/lib/user-activity";
 import Replicate from "replicate";
 import {
   bearerFromRequest,
-  identityFromJsonBody,
   requireCaptionsAuth,
 } from "@/lib/auth/resolve-captions-user";
 import { GENERATION_LIMIT_REACHED_CODE } from "@/lib/ai-generation-gate";
@@ -137,13 +137,12 @@ function toSections(raw: unknown, chunks: InputChunk[]): Section[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => null);
-
-    const access = await requireCaptionsAuth({
-      ...identityFromJsonBody(body),
-      bearer: bearerFromRequest(req),
-    });
+    const access = await requireCaptionsAuth({ bearer: bearerFromRequest(req) });
     if (!access.ok) return access.response;
+    const rateLimited = await limitAiGeneration(access.user.id);
+    if (rateLimited) return rateLimited;
+
+    const body = await req.json().catch(() => null);
     const user = access.user;
     return await withGenerationActivity(user, "sections", async () => {
       if (!isBillableCepUser(user)) return billableAccountRequiredResponse();

@@ -1,10 +1,10 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
 import Replicate, { type FileOutput } from "replicate";
 import {
   bearerFromRequest,
-  identityFromJsonBody,
   requireCaptionsAuth,
 } from "@/lib/auth/resolve-captions-user";
 import {
@@ -80,13 +80,12 @@ interface VoiceoverBody {
  */
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json().catch(() => ({})) ?? {}) as VoiceoverBody;
-
-    const access = await requireCaptionsAuth({
-      ...identityFromJsonBody(body),
-      bearer: bearerFromRequest(req),
-    });
+    const access = await requireCaptionsAuth({ bearer: bearerFromRequest(req) });
     if (!access.ok) return access.response;
+    const rateLimited = await limitAiGeneration(access.user.id);
+    if (rateLimited) return rateLimited;
+
+    const body = (await req.json().catch(() => ({})) ?? {}) as VoiceoverBody;
     const user = access.user;
     if (!isBillableCepUser(user)) return billableAccountRequiredResponse();
     const useGemini = body.engine === "gemini";

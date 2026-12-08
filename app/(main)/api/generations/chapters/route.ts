@@ -1,3 +1,4 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { aiAccountForUser } from "@/lib/ai-usage-shared";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
@@ -9,7 +10,6 @@ import Replicate from "replicate";
 import { LANGUAGE_NAMES } from "@/lib/generation-languages";
 import {
   bearerFromRequest,
-  identityFromJsonBody,
   requireCaptionsAuth,
 } from "@/lib/auth/resolve-captions-user";
 import { GENERATION_LIMIT_REACHED_CODE } from "@/lib/ai-generation-gate";
@@ -472,13 +472,12 @@ function toTags(raw: unknown): string[] {
 
 export async function POST(req: NextRequest) {
     try {
-        const body = await req.json().catch(() => null);
-
-        const access = await requireCaptionsAuth({
-            ...identityFromJsonBody(body),
-            bearer: bearerFromRequest(req),
-        });
+        const access = await requireCaptionsAuth({ bearer: bearerFromRequest(req) });
         if (!access.ok) return access.response;
+        const rateLimited = await limitAiGeneration(access.user.id);
+        if (rateLimited) return rateLimited;
+
+        const body = await req.json().catch(() => null);
         const user = access.user;
         return await withOdinAiOperation(req, user, "chapters", body, () => withGenerationActivity(user, "chapters", async () => {
           if (!isMeteredCaptionsUser(user)) return billableAccountRequiredResponse();

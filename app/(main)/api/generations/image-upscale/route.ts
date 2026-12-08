@@ -1,3 +1,4 @@
+import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -65,6 +66,9 @@ export async function POST(req: NextRequest) {
                 { status: 401 },
             );
         }
+
+        const rateLimited = await limitAiGeneration(user.id);
+        if (rateLimited) return rateLimited;
 
         const creatorAi = await requireCreatorAiForGeneration(user.id, user.cepClient);
         if (!creatorAi.ok) {
