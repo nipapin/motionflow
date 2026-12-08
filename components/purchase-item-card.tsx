@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { Product } from "@/lib/product-types";
 import { soldLicenseTitle } from "@/lib/purchase-display";
 import { productThumbnailUrl } from "@/lib/product-ui";
-import { startMarketplaceDownload } from "@/lib/open-marketplace-download";
+import { notifyExtensionDownload, startMarketplaceDownload } from "@/lib/open-marketplace-download";
 import { getProductExtension } from "@/lib/product-extensions";
 
 export interface PurchaseItemCardProps {
@@ -173,7 +173,7 @@ export function PurchaseItemCard({
             type="button"
             variant="outline"
             size="lg"
-            onClick={() => startMarketplaceDownload(itemId)}
+            onClick={() => notifyExtensionDownload(extension)}
             className="h-auto min-h-11 max-w-full whitespace-normal rounded-xl border-2 border-foreground/80 bg-background px-6 py-3 font-medium text-foreground shadow-none smooth hover:bg-muted"
           >
             <Download className="size-5" />

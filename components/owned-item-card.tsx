@@ -3,8 +3,9 @@
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Product } from "@/lib/product-types";
+import { getProductExtension } from "@/lib/product-extensions";
 import { productSoftwareLabel, productThumbnailUrl } from "@/lib/product-ui";
-import { startMarketplaceDownload } from "@/lib/open-marketplace-download";
+import { notifyExtensionDownload, startMarketplaceDownload } from "@/lib/open-marketplace-download";
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
@@ -31,6 +32,7 @@ export function OwnedItemCard({
   const name = product?.name ?? titleFallback;
   const thumb = product ? productThumbnailUrl(product) : "";
   const category = product ? productSoftwareLabel(product) : "";
+  const extension = getProductExtension(product?.extension_slug);
 
   return (
     <article className="flex flex-col gap-4 rounded-2xl border border-blue-500/30 bg-card/40 p-4 glow sm:flex-row sm:items-center">
@@ -50,7 +52,11 @@ export function OwnedItemCard({
         <p className="mt-1 text-xs text-muted-foreground/80">{dateLabel}</p>
       </div>
       <div className="flex shrink-0 flex-col gap-2 sm:items-end">
-        {product?.files.no_file ? (
+        {extension ? (
+          <Button type="button" variant="outline" onClick={() => notifyExtensionDownload(extension)}>
+            Available in {extension.name}
+          </Button>
+        ) : product?.files.no_file ? (
           <div className="text-sm text-muted-foreground text-right">
             <p>No project file download</p>
             <a href={`/item/${itemId}`} className="mt-1 inline-block text-primary underline">View product</a>

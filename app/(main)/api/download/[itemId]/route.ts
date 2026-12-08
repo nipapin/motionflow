@@ -70,7 +70,13 @@ export async function GET(
     return NextResponse.json({ error: "item not found" }, { status: 404 });
   }
 
-  const extension = apiClient ? null : getProductExtension(product.extension_slug);
+  const extension = getProductExtension(product.extension_slug);
+  if (extension && apiClient) {
+    return NextResponse.json(
+      { error: "EXTENSION_ONLY", message: `Available only in ${extension.name}` },
+      { status: 409 },
+    );
+  }
   if (product.files.no_file && !extension) {
     return NextResponse.json({ error: "NO_PROJECT_FILE", message: "This product does not include a project file for download from this site." }, { status: 404 });
   }

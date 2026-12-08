@@ -35,6 +35,11 @@ const nextConfig = {
         permanent: true,
       },
       {
+        source: '/downloads',
+        destination: '/profile/downloads',
+        permanent: true,
+      },
+      {
         source: '/my_downloads',
         destination: '/profile/downloads',
         permanent: true,

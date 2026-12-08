@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth/get-session-user";
-import { DownloadsList } from "@/components/downloads-list";
+import { DownloadsList, type DownloadListItem } from "@/components/downloads-list";
 import { getDownloadsForUser } from "@/lib/downloads";
+import { getPurchasesForUser } from "@/lib/purchases";
+import { getProductExtension } from "@/lib/product-extensions";
 
 export const metadata: Metadata = {
   title: "My downloads",
@@ -15,7 +17,10 @@ export default async function ProfileDownloadsPage() {
   const user = await getSessionUser();
   if (!user) redirect("/");
 
-  const { items: list, queryFailed } = await getDownloadsForUser(user.id);
+  const [{ items: history, queryFailed }, purchases] = await Promise.all([
+    getDownloadsForUser(user.id),
+    getPurchasesForUser(user.id),
+  ]);
 
   if (queryFailed) {
     return (
@@ -32,14 +37,29 @@ export default async function ProfileDownloadsPage() {
     );
   }
 
-  if (list.length === 0) {
+  const items = new Map<number, DownloadListItem>(history.map((row) => [
+    row.itemId, { ...row, source: "download", titleFallback: `Item #${row.itemId}` },
+  ]));
+  for (const purchase of purchases) {
+    if (!items.has(purchase.itemId) && getProductExtension(purchase.product?.extension_slug)) {
+      items.set(purchase.itemId, {
+        itemId: purchase.itemId,
+        product: purchase.product,
+        createdAt: purchase.createdAt,
+        source: "purchase",
+        titleFallback: `Item #${purchase.itemId}`,
+      });
+    }
+  }
+
+  if (items.size === 0) {
     return (
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">My downloads</h1>
         <div className="flex flex-col items-center rounded-2xl border border-blue-500/30 bg-card/40 px-6 py-14 text-center glow">
           <h2 className="mb-2 text-lg font-medium">No downloads yet.</h2>
           <p className="mb-6 text-muted-foreground">
-            Subscription downloads are listed here after you download an item while your subscription is active.
+            Your subscription downloads and purchases available in Spunkram Library will appear here.
           </p>
           <Link
             href="/"
@@ -52,16 +72,5 @@ export default async function ProfileDownloadsPage() {
     );
   }
 
-  const clientItems = list.map((row) => {
-    const titleFallback = `Item #${row.itemId}`;
-    return {
-      id: row.id,
-      itemId: row.itemId,
-      product: row.product,
-      titleFallback,
-      createdAt: row.createdAt,
-    };
-  });
-
-  return <DownloadsList items={clientItems} />;
+  return <DownloadsList items={[...items.values()]} />;
 }

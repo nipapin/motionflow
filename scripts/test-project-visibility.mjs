@@ -115,3 +115,24 @@ test('private CEP packs require the linked marketplace purchase for non-admins',
   assert.equal((await userCanDownloadCepPack(request)).error, 'NOT_FOUND');
   assert.equal(await resolveCepPackDownload(request), null);
 });
+
+test('extension-only marketplace items never stream a project archive through the generic download API', async () => {
+  const { load, mutations } = guardedRoutes({
+    ...publicItem, extension_slug: 'spunkram', files: { main: 'old.zip' },
+  });
+  const result = await load('@/app/(main)/api/download/[itemId]/route').GET({}, { params: Promise.resolve({ itemId: '1' }) });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.message, 'Available only in Spunkram Library');
+  assert.equal(mutations(), 0);
+});
+
+test('extension notification gives an install action without starting a download', () => {
+  const messages = [];
+  const { notifyExtensionDownload } = loader({
+    sonner: { toast: { info: (title, options) => messages.push({ title, options }) } },
+  })('@/lib/open-marketplace-download');
+  notifyExtensionDownload({ name: 'Spunkram Library' });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].title, 'Available only in Spunkram Library');
+  assert.equal(messages[0].options.action.label, 'Get the extension');
+});

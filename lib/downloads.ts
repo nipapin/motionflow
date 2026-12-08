@@ -56,7 +56,7 @@ export async function getDownloadsForUser(userId: number): Promise<DownloadsForU
     }));
 
     const ids = [...new Set(downloads.map((d) => d.itemId))];
-    const products = await getMarketItemsByIds(ids);
+    const products = await getMarketItemsByIds(ids, { id: userId });
     const byId = new Map(products.map((p) => [p.id, p]));
 
     const items = downloads.map((d) => ({

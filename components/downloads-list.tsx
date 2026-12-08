@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { Product } from "@/lib/product-types";
+import { getProductExtension } from "@/lib/product-extensions";
 import { productKind } from "@/lib/product-ui";
 import {
   Select,
@@ -17,7 +18,7 @@ import { OwnedItemCard, formatDate } from "@/components/owned-item-card";
 import { startMarketplaceDownload } from "@/lib/open-marketplace-download";
 
 export interface DownloadListItem {
-  id: number;
+  source: "download" | "purchase";
   itemId: number;
   product: Product | null;
   titleFallback: string;
@@ -79,7 +80,7 @@ export function DownloadsList({ items }: DownloadsListProps) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">My downloads</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {items.length} unique item{items.length === 1 ? "" : "s"} from your subscription downloads
+          {items.length} unique item{items.length === 1 ? "" : "s"}
           {filtered.length !== items.length ? (
             <span className="text-foreground"> — showing {filtered.length}</span>
           ) : null}
@@ -127,9 +128,9 @@ export function DownloadsList({ items }: DownloadsListProps) {
           {filtered.map((row) => {
             const k = row.product ? productKind(row.product) : "template";
             const isAudio = k === "stock-audio" || k === "sound-fx";
-            if (row.product && isAudio) {
+            if (row.product && isAudio && !getProductExtension(row.product.extension_slug)) {
               return (
-                <li key={row.id}>
+                <li key={row.itemId}>
                   <div className="overflow-hidden rounded-2xl border border-blue-500/30 bg-card/40 glow">
                     <AudioTrack
                       product={row.product}
@@ -144,11 +145,11 @@ export function DownloadsList({ items }: DownloadsListProps) {
               );
             }
             return (
-              <li key={row.id}>
+              <li key={row.itemId}>
                 <OwnedItemCard
                   product={row.product}
                   titleFallback={row.titleFallback}
-                  dateLabel={`Downloaded ${formatDate(row.createdAt)}`}
+                  dateLabel={`${row.source === "purchase" ? "Added" : "Downloaded"} ${formatDate(row.createdAt)}`}
                   itemId={row.itemId}
                 />
               </li>
