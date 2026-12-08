@@ -172,6 +172,42 @@ export async function getSubscription(
   );
 }
 
+type PlanChangeTotals = { grand_total: string; currency_code: string };
+export type PaddlePlanChangePreview = {
+  immediate_transaction: { details: { totals: PlanChangeTotals } } | null;
+  next_transaction: { details: { totals: PlanChangeTotals } } | null;
+};
+
+export function changePaddleSubscriptionPlan(
+  id: string,
+  priceId: string,
+  options: { account: PaddleApiAccount; environment: SpunkramPaddleEnvironment },
+  preview: true,
+): Promise<PaddlePlanChangePreview>;
+export function changePaddleSubscriptionPlan(
+  id: string,
+  priceId: string,
+  options: { account: PaddleApiAccount; environment: SpunkramPaddleEnvironment },
+  preview: false,
+): Promise<import("@/lib/paddle-server").PaddleSubscription & { updated_at: string }>;
+export function changePaddleSubscriptionPlan(
+  id: string,
+  priceId: string,
+  options: { account: PaddleApiAccount; environment: SpunkramPaddleEnvironment },
+  preview: boolean,
+) {
+  return paddleFetch(`/subscriptions/${encodeURIComponent(id)}${preview ? "/preview" : ""}`, {
+    ...options,
+    method: "PATCH",
+    signal: AbortSignal.timeout(20_000),
+    body: JSON.stringify({
+      items: [{ price_id: priceId, quantity: 1 }],
+      proration_billing_mode: "prorated_immediately",
+      on_payment_failure: "prevent_change",
+    }),
+  });
+}
+
 /** Complimentary campaign extension: move renewal without a charge or credit. */
 export async function moveCampaignBillingDate(
   id: string,

@@ -15,6 +15,7 @@ import { getSpunkramStorefrontItems } from "@/lib/market-items";
 import { productCardVideoSrc, productSoftwareLabel, productThumbnailUrl } from "@/lib/product-ui";
 import { getSpunkramExtraGenPacks, SPUNKRAM_AUTHOR_ID } from "@/lib/spunkram-paddle-config";
 import { normalizeCepClient } from "@/lib/cep-client-registry";
+import { getSpunkramCurrentPlan } from "@/lib/spunkram-current-plan";
 import { extraCheckoutBuyer } from "@/lib/spunkram-extra-checkout";
 import { isSpunkramSandboxBuyer, spunkramSourceForBuyer } from "@/lib/paddle-actual";
 import { getSessionUser } from "@/lib/auth/get-session-user";
@@ -49,7 +50,15 @@ export default async function HomePage({
   searchParams: Promise<{ code?: string; client?: string; extraCheckout?: string }>;
 }) {
   const { code, client: clientRaw, extraCheckout } = await searchParams;
-  const [items, extraBuyerId] = await Promise.all([getSpunkramStorefrontItems(), extraCheckoutBuyer(extraCheckout)]);
+  const userPromise = getSessionUser();
+  const [items, extraBuyerId, currentPlan] = await Promise.all([
+    getSpunkramStorefrontItems(),
+    extraCheckoutBuyer(extraCheckout),
+    userPromise.then((user) => user ? getSpunkramCurrentPlan(user.id) : null).catch((error) => {
+      console.error("[spunkram] current plan unavailable", error);
+      return "unavailable" as const;
+    }),
+  ]);
   const projects = items
     .map(toProject)
     .filter((item): item is Project => item != null)
@@ -67,7 +76,7 @@ export default async function HomePage({
   if (extraBuyerId !== null) {
     const source = spunkramSourceForBuyer(extraBuyerId);
     const [user, storefrontEnabled] = await Promise.all([
-      getSessionUser(), isSpunkramCheckoutEnabled(),
+      userPromise, isSpunkramCheckoutEnabled(),
     ]);
     const packs = getSpunkramExtraGenPacks(source.environment, source.account);
     extraCheckoutDialog = <SpunkramBuyExtraCredits buyerId={extraBuyerId} packs={packs} />;
@@ -98,7 +107,7 @@ export default async function HomePage({
         <Hero />
         <Projects projects={projects} />
         <Showcase />
-        <Pricing />
+        <Pricing currentPlan={currentPlan} />
         <Testimonials />
         <FAQ />
         <Contact />

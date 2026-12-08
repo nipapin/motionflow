@@ -40,6 +40,8 @@ export type CepAuthorSubscription = {
 type SubRow = RowDataPacket & {
   id: number;
   author_id: number | null;
+  subscription_id: string | null;
+  system: string | null;
   status: number;
   plan: string | null;
   ends_at: string | null;
@@ -84,21 +86,29 @@ function toIsoDate(value: unknown): string | null {
  * Active subscription for a marketplace author (e.g. Spunkram 1691).
  * Ignores platform Motionflow Creator / Creator + AI (author_id IS NULL).
  */
-export async function getActiveAuthorSubscription(
+export async function getActiveAuthorSubscriptionRow(
   userId: number,
   authorId: number,
   connection?: PoolConnection,
-): Promise<CepAuthorSubscription> {
+) {
   const pool = connection ?? getPool();
   const [rows] = await pool.execute<SubRow[]>(
-    { sql: `SELECT id, author_id, status, plan, ends_at, paddle_billing_period_ends_at, scheduled_change_action,
+    { sql: `SELECT id, author_id, subscription_id, \`system\`, status, plan, ends_at, paddle_billing_period_ends_at, scheduled_change_action,
             paddle_product_name, paddle_price_id
      FROM \`${SUB_TABLE}\`
      WHERE buyer_id = ? AND author_id = ?
      ORDER BY id DESC`, dateStrings: true, timezone: "Z" },
     [userId, authorId],
   );
-  const active = rows.find((r) => rowIsActive(r));
+  return rows.find(rowIsActive);
+}
+
+export async function getActiveAuthorSubscription(
+  userId: number,
+  authorId: number,
+  connection?: PoolConnection,
+): Promise<CepAuthorSubscription> {
+  const active = await getActiveAuthorSubscriptionRow(userId, authorId, connection);
   if (!active) {
     return {
       active: false,
