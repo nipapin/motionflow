@@ -64,7 +64,6 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
   const [changingPlan, setChangingPlan] = useState(false);
   const [changeError, setChangeError] = useState<{ message: string; canRetry: boolean } | null>(null);
   const changeRequest = useRef(false);
-  const planName = spunkramSubscriptionTiers.find((tier) => tier.id === plan?.tier)?.name ?? plan?.name;
   const [openingTier, setOpeningTier] = useState<SpunkramSubscriptionTierId | null>(null);
   const awaitingCheckout = useRef(false);
   const checkoutAttempt = useRef<string | null>(null);
@@ -251,26 +250,6 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
           <p className="mt-2 text-muted"><SpunkramText>{"Get the full Spunkram library or add AI Tools for image, video, and audio generation. Cancel anytime."}</SpunkramText></p>
         </div>
 
-        {plan && (
-          <div className="card mx-auto mt-8 flex max-w-2xl flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-4">
-            <div>
-              <p className="text-sm text-muted">{t("Current plan")}</p>
-              <p className="mt-1 font-semibold text-foreground">
-                {t(planName ?? "Spunkram")}{plan.billing ? ` · ${t(plan.billing === "yearly" ? "Yearly" : "Monthly")}` : ""}
-              </p>
-              {plan.renewsAt && (
-                <p className="mt-1 text-sm text-muted">
-                  {t(plan.cancelled ? "Access ends ${date}" : "Renews ${date}", {
-                    date: new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(plan.renewsAt)),
-                  })}
-                </p>
-              )}
-            </div>
-            <Link href={manageSubscriptionUrl} className="rounded-full border border-line px-4 py-2 text-sm font-medium hover:bg-surface">
-              {t("Manage subscription")}
-            </Link>
-          </div>
-        )}
         {currentPlan === "unavailable" && (
           <div role="status" className="mt-6 text-center text-sm text-muted">
             {t("Could not load your current plan.")}{" "}

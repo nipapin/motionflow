@@ -24,15 +24,11 @@ export async function getSpunkramCurrentPlan(userId: number) {
   const billing = cadence ? (priceId === cadence.yearly ? "yearly" : "monthly")
     : storedPlan === "annual" || storedPlan === "yearly" ? "yearly"
     : storedPlan === "monthly" ? "monthly" : null;
-  const cancelled = row.status === -1 || row.scheduled_change_action === "cancel";
   const renewsAt = subscriptionDateToIso(row.paddle_billing_period_ends_at ?? row.ends_at);
 
   return {
     tier,
-    name: row.paddle_product_name?.trim() || "Spunkram",
     billing,
-    renewsAt,
-    cancelled,
     canChange: row.status === 1 && !row.scheduled_change_action && !!renewsAt &&
       !!row.subscription_id?.startsWith("sub_"),
   } as const;

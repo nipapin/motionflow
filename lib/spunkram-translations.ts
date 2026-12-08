@@ -62,8 +62,6 @@ export const spunkramTurkish: Record<string, string> = {
   "Current plan": "Mevcut plan",
   "Change plan": "Planı değiştir",
   "Manage subscription": "Aboneliği yönet",
-  "Access ends ${date}": "Erişim ${date} tarihinde sona erer",
-  "Renews ${date}": "${date} tarihinde yenilenir",
   "Could not load your current plan.": "Mevcut planınız yüklenemedi.",
   "Try again": "Tekrar dene",
   "Your new plan takes effect immediately after confirmation.": "Yeni planınız onaydan hemen sonra geçerli olur.",
