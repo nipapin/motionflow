@@ -6,6 +6,7 @@ import {
   type PricingTier,
 } from "@/lib/subscriptions";
 import {
+  paddlePlanChangeErrorMessage,
   PaddleApiError,
   computeMotionflowUpgradeFeeMinor,
   createOneTimeChargeOnSubscription,
@@ -150,7 +151,7 @@ export async function POST(request: Request) {
     if (err instanceof PaddleApiError) {
       console.error("[paddle] upgrade pre-fetch failed:", err.status, err.body);
       return NextResponse.json(
-        { error: err.message },
+        { error: paddlePlanChangeErrorMessage(err) },
         { status: err.status >= 400 && err.status < 500 ? err.status : 502 },
       );
     }
@@ -234,7 +235,7 @@ export async function POST(request: Request) {
       if (err instanceof PaddleApiError) {
         console.error("[paddle] upgrade charge failed:", err.status, err.body);
         return NextResponse.json(
-          { error: err.message },
+          { error: paddlePlanChangeErrorMessage(err) },
           { status: err.status >= 400 && err.status < 500 ? err.status : 502 },
         );
       }

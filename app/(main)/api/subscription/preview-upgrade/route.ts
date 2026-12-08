@@ -6,6 +6,7 @@ import {
   type PricingTier,
 } from "@/lib/subscriptions";
 import {
+  paddlePlanChangeErrorMessage,
   PaddleApiError,
   computeMotionflowUpgradeFeeMinor,
   getPrice,
@@ -120,7 +121,7 @@ export async function POST(request: Request) {
     if (err instanceof PaddleApiError) {
       console.error("[paddle] preview-upgrade fetch failed:", err.status, err.body);
       return NextResponse.json(
-        { error: err.message },
+        { error: paddlePlanChangeErrorMessage(err) },
         { status: err.status >= 400 && err.status < 500 ? err.status : 502 },
       );
     }

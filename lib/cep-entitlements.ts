@@ -1,6 +1,7 @@
 import "server-only";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { accountingCatalog } from "@/lib/paddle-accounting/catalog.mjs";
 import type { CepClientConfig } from "@/lib/cep-client-registry";
 import {
   motionflowMainSiteUrl,
@@ -100,7 +101,8 @@ export async function getActiveAuthorSubscriptionRow(
      ORDER BY id DESC`, dateStrings: true, timezone: "Z" },
     [userId, authorId],
   );
-  return rows.find(rowIsActive);
+  const sandboxBuyer = accountingCatalog().sandboxBuyerIds.includes(userId);
+  return rows.find((row) => (row.system !== "paddle_sandbox" || sandboxBuyer) && rowIsActive(row));
 }
 
 export async function getActiveAuthorSubscription(

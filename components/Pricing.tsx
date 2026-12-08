@@ -5,7 +5,6 @@ import { SpunkramText, useSpunkramLanguage } from "@/components/spunkram-languag
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { SpunkramCurrentPlan } from "@/lib/spunkram-current-plan";
@@ -22,7 +21,6 @@ type BillingPeriod = "monthly" | "yearly";
 type PaidTier = Exclude<SpunkramSubscriptionTierId, "free">;
 type PlanQuote = { quote: string; dueToday: string; dueCurrency: string; nextAmount: string; nextCurrency: string };
 type PlanChange = { tier: PaidTier; billing: BillingPeriod; preview: PlanQuote | null };
-const manageSubscriptionUrl = "/profile/subscriptions?client=spunkram-cep";
 
 function formatPaddleAmount(minor: string, currency: string, locale: string) {
   const format = new Intl.NumberFormat(locale, { style: "currency", currency });
@@ -147,9 +145,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
       if (result.error === "subscription_active") {
         setOpeningTier(null);
         router.refresh();
-        toast.info("You already have a Spunkram subscription.", {
-          action: { label: "Manage subscription", onClick: () => router.push("/profile/subscriptions?client=spunkram-cep") },
-        });
+        toast.info(t("Your current plan has been refreshed."));
         return;
       }
       if (result.error === "checkout_pending") {
@@ -206,7 +202,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
       const result = await response.json();
       if (!response.ok) {
         setChange({ ...target, preview: null });
-        setChangeError({ message: result.error, canRetry: response.status !== 404 });
+        setChangeError({ message: result.error, canRetry: response.status >= 500 || response.status === 429 });
         return;
       }
       if (result.ok) {
@@ -290,8 +286,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
             const isOpening = openingTier === tier.id;
             const isFree = tier.id === "free";
             const isCurrent = plan?.tier === tier.id && (!plan.billing || plan.billing === billing);
-            const canChange = plan?.canChange && !isFree && !isCurrent;
-            const showManage = plan && !isCurrent && !canChange;
+            const planChangeUnavailable = !!plan && !plan.canChange;
             const highlight = plan ? isCurrent : tier.highlight;
 
             return (
@@ -358,33 +353,29 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
                   </ul>
 
                   <div className="mt-8 pt-8 flex flex-1 flex-col justify-end">
-                    {plan && isCurrent ? (
+                    {isFree ? (
+                      <a
+                        href="#top"
+                        className="block w-full rounded-full border border-line bg-surface/50 px-6 py-3 text-center text-sm font-semibold text-foreground transition hover:bg-surface"
+                      ><SpunkramText>{"Get Started Now"}</SpunkramText></a>
+                    ) : isCurrent ? (
                       <span className="w-full rounded-full border border-line px-6 py-3 text-center text-sm font-semibold text-muted">
                         {t("Current plan")}
                       </span>
-                    ) : showManage ? (
-                      <Link href={manageSubscriptionUrl} className="w-full rounded-full border border-line px-6 py-3 text-center text-sm font-semibold hover:bg-surface">
-                        {t("Manage subscription")}
-                      </Link>
-                    ) : isFree ? (
-                      <a
-                        href="#download"
-                        className="block w-full rounded-full border border-line bg-surface/50 px-6 py-3 text-center text-sm font-semibold text-foreground transition hover:bg-surface"
-                      ><SpunkramText>{"Get Started Now"}</SpunkramText></a>
                     ) : (
                       <button
                         type="button"
-                        onClick={() => canChange && tier.id !== "free"
+                        onClick={() => plan && tier.id !== "free"
                           ? requestPlanChange({ tier: tier.id, billing, preview: null })
                           : openSubscribeCheckout(tier.id)}
-                        disabled={openingTier !== null || changingPlan || currentPlan === "unavailable"}
+                        disabled={openingTier !== null || changingPlan || planChangeUnavailable || currentPlan === "unavailable"}
                         className={`w-full rounded-full px-6 py-3 text-sm font-semibold transition-[background-image,box-shadow] duration-200 disabled:pointer-events-none disabled:opacity-60 ${
                           tier.highlight
                             ? "bg-brand-violet hover:bg-brand-violet-hover text-white shadow-[inset_0_1px_0_0_rgb(255_255_255/0.22),0_14px_40px_-22px_rgb(110_60_255/0.65)]"
                             : "border border-line bg-surface/50 text-foreground hover:bg-surface"
                         }`}
                       >
-                        <SpunkramText>{isOpening ? "Opening checkout…" : canChange ? "Change plan" : "Get Started Now"}</SpunkramText>
+                        <SpunkramText>{isOpening ? "Opening checkout…" : planChangeUnavailable ? "Plan change unavailable" : plan ? "Change plan" : "Get Started Now"}</SpunkramText>
                       </button>
                     )}
                   </div>
@@ -405,7 +396,7 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
             <DialogTitle>{t("Change plan")}</DialogTitle>
             <DialogDescription>
               {change && `${t(spunkramSubscriptionTiers.find((tier) => tier.id === change.tier)?.name ?? "")} · ${t(change.billing === "yearly" ? "Yearly" : "Monthly")}`}
-              <span className="mt-2 block">{t("Your new plan takes effect immediately after confirmation.")}</span>
+              {change?.preview && <span className="mt-2 block">{t("Your new plan takes effect immediately after confirmation.")}</span>}
             </DialogDescription>
           </DialogHeader>
           {change?.preview && (
@@ -417,7 +408,9 @@ export function Pricing({ currentPlan }: { currentPlan: SpunkramCurrentPlan | "u
           {changingPlan && <p role="status" className="text-sm text-muted">{t("Checking billing details…")}</p>}
           {changeError && <p role="alert" className="text-sm text-muted">{t(changeError.message)}</p>}
           <DialogFooter>
-            <Button asChild variant="outline"><Link href={manageSubscriptionUrl}>{t("Manage subscription")}</Link></Button>
+            <Button type="button" variant="outline" disabled={changingPlan} onClick={() => setChange(null)}>
+              {t(changeError?.canRetry === false ? "Close" : "Cancel")}
+            </Button>
             {change && changeError?.canRetry !== false && (
               <Button disabled={changingPlan} onClick={() => requestPlanChange(change, !!change.preview)}>
                 {t(change.preview ? "Confirm change" : "Try again")}

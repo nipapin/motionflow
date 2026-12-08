@@ -9,6 +9,7 @@ import {
 } from "@/lib/subscriptions";
 import {
   scheduleSubscriptionCancellationAtPeriodEnd,
+  paddlePlanChangeErrorMessage,
   PaddleApiError,
   getSubscription,
 } from "@/lib/paddle-api";
@@ -135,7 +136,7 @@ export async function POST(request: Request) {
     if (err instanceof PaddleApiError) {
       console.error("[paddle] schedule downgrade (cancel) failed:", err.status, err.body);
       return NextResponse.json(
-        { error: err.message },
+        { error: paddlePlanChangeErrorMessage(err) },
         { status: err.status >= 400 && err.status < 500 ? err.status : 502 },
       );
     }

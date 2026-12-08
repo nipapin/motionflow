@@ -131,9 +131,11 @@ function PlanIncludesList({ items }: { items: PlanIncludeItem[] }) {
   );
 }
 
+type PricingSubscription = Omit<ActiveSubscriptionSummary, "paddleSubscriptionId">;
+
 interface PricingPageClientProps {
   currentUser: { id: number; email: string } | null;
-  currentSubscription: ActiveSubscriptionSummary | null;
+  currentSubscription: PricingSubscription | null;
   /** Affiliate referral slug from the httpOnly cookie, forwarded to Paddle. */
   affiliateSlug?: string | null;
   saleInitialTime: number | null;
@@ -167,7 +169,7 @@ function formatMoney(amount: number, currency: string): string {
   }
 }
 
-function relationFor(current: ActiveSubscriptionSummary | null, cardTier: PlanId, cardBillingPeriod: BillingPeriod): CardRelation {
+function relationFor(current: PricingSubscription | null, cardTier: PlanId, cardBillingPeriod: BillingPeriod): CardRelation {
   if (!current) return "none";
   const sameTier = current.tier === cardTier;
   const samePeriod = current.billingPeriod === cardBillingPeriod;

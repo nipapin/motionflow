@@ -38,6 +38,7 @@ export function formatTokenPreview(id: string): string {
 type SubRow = RowDataPacket & {
   id: number;
   author_id: number | null;
+  system: string | null;
   status: number;
   subscription_id: string;
   plan: string | null;
@@ -91,6 +92,7 @@ function rowIsMotionflowCatalogSubscription(r: SubRow): boolean {
 /** Extra AI generation packs are purchases, not recurring subscriptions (even if stored on the same table). */
 function rowIsBillableMotionflowSubscription(r: SubRow): boolean {
   return (
+    r.system !== "paddle_sandbox" &&
     rowIsMotionflowCatalogSubscription(r) &&
     !isExtraGenerationsPackPriceId(r.paddle_price_id?.trim())
   );
@@ -235,7 +237,7 @@ function formatDateDMY(raw: string | null): string | null {
 
 const TABLE = "subscription_systems";
 
-const LIST_SUBSCRIPTION_SQL = `SELECT id, author_id, status, subscription_id, plan, ends_at, created_at,
+const LIST_SUBSCRIPTION_SQL = `SELECT id, author_id, \`system\`, status, subscription_id, plan, ends_at, created_at,
             paddle_product_id, paddle_price_id, paddle_product_name,
             paddle_billing_period_ends_at, scheduled_change_action
      FROM \`${TABLE}\`
@@ -493,7 +495,7 @@ function rowIsCreatorPlusAi(r: SubRow): boolean {
   return resolveCreatorTierFromNameToken(token) === "creator_ai";
 }
 
-const GENERATION_SUBSCRIPTION_SQL = `SELECT id, author_id, status, subscription_id, plan, ends_at, created_at,
+const GENERATION_SUBSCRIPTION_SQL = `SELECT id, author_id, \`system\`, status, subscription_id, plan, ends_at, created_at,
             paddle_product_id, paddle_price_id, paddle_product_name,
             paddle_billing_period_starts_at, paddle_billing_period_ends_at,
             scheduled_change_action, scheduled_change_effective_at,

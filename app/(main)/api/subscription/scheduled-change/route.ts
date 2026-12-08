@@ -3,7 +3,7 @@ import type { ResultSetHeader } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { getActiveSubscriptionForUser } from "@/lib/subscriptions";
-import { clearScheduledChange, PaddleApiError } from "@/lib/paddle-api";
+import { clearScheduledChange, paddlePlanChangeErrorMessage, PaddleApiError } from "@/lib/paddle-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,7 +47,7 @@ export async function DELETE() {
     if (err instanceof PaddleApiError) {
       console.error("[paddle] clear scheduled change failed:", err.status, err.body);
       return NextResponse.json(
-        { error: err.message },
+        { error: paddlePlanChangeErrorMessage(err) },
         { status: err.status >= 400 && err.status < 500 ? err.status : 502 },
       );
     }

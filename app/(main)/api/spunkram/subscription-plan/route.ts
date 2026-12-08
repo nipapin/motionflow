@@ -96,10 +96,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof PaddleApiError && error.status === 404) {
-      return failure("Open Manage subscription to update this subscription.", 404);
+      return failure("We could not verify an active Paddle subscription for this plan.", 404);
     }
     console.error("[spunkram] subscription plan change failed", error);
-    return failure("Could not change your plan. Please try again or manage your subscription.", 502);
+    return failure("Could not change your plan. Please try again.", 502);
   } finally {
     if (connection && locked) {
       try {

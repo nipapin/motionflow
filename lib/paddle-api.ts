@@ -41,6 +41,12 @@ export class PaddleApiError extends Error {
   }
 }
 
+export function paddlePlanChangeErrorMessage(error: PaddleApiError): string {
+  return error.status === 404
+    ? "We could not find an active billing subscription for this plan."
+    : "Paddle could not process the plan change. Please try again.";
+}
+
 function extractPaddleErrorDetail(json: unknown): string | undefined {
   if (json && typeof json === "object" && "error" in json) {
     return (json as { error?: { detail?: string } }).error?.detail;
