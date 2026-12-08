@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { AiAccount } from "@/lib/ai-usage-shared";
 import { getRedis } from "@/lib/redis";
 
 /**
@@ -42,6 +43,7 @@ export type CaptionsChaptersReceiptPayload = {
   cost: number;
   exp: number;
   usageRunId?: string;
+  usageAccount?: AiAccount;
 };
 
 export function issueCaptionsChaptersReceipt(opts: {
@@ -50,6 +52,7 @@ export function issueCaptionsChaptersReceipt(opts: {
   cost: number;
   ttlSec?: number;
   usageRunId?: string;
+  usageAccount?: AiAccount;
 }): string | undefined {
   const secret = receiptSecret();
   if (!secret) {
@@ -61,6 +64,7 @@ export function issueCaptionsChaptersReceipt(opts: {
   const payload: CaptionsChaptersReceiptPayload = {
     jti: randomBytes(16).toString("hex"),
     usageRunId: opts.usageRunId,
+    usageAccount: opts.usageAccount,
     uid: opts.userId,
     dur: Math.max(0, opts.durationSeconds),
     cost: Math.max(0, Math.floor(opts.cost)),

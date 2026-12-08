@@ -66,6 +66,22 @@ test("prediction persistence excludes prompts and secrets and retains provider m
   assert.equal(calls.length, 1);
 });
 
+test("token persistence recognizes numeric fields and Gemini completion counters", async () => {
+  const calls = [];
+  const store = loader({ "@/lib/db": { getPool: () => ({ query: async () => [],
+    execute: async (_sql, args) => { calls.push(args); return [{}]; } }) } })("@/lib/ai-usage-store");
+  const completed = {
+    ...prediction, model: "google/gemini-3.5-flash", status: "succeeded",
+    logs: "Private line\nText generation completed in 1.5s\nInput token count: 100\nOutput token count: 25",
+    metrics: { input_tokens: 0 },
+  };
+  await store.saveAiPrediction(completed);
+  assert.deepEqual(Array.from(calls[0].slice(8, 10)), [0, 25]);
+  assert.ok(!JSON.stringify(calls[0]).includes("Private line"));
+  await store.saveAiPrediction({ ...completed, model: "other/model" });
+  assert.deepEqual(Array.from(calls[1].slice(8, 10)), [0, null]);
+});
+
 test("tracking preserves the response and attributes every prediction, even on shared accounts", async () => {
   const recorded = [], response = Response.json(prediction);
   const { trackedReplicateFetch } = loader({

@@ -29,7 +29,7 @@ function load(file, imports = {}) {
       return imports[name];
     },
     File, Buffer, console,
-    process: { env: { REPLICATE_API_TOKEN: "test-only", REPLICATE_SPUNKRAM_API_TOKEN: "spunkram-test" } },
+    process: { env: { REPLICATE_API_TOKEN: "test-only", REPLICATE_SPUNKRAM_API_TOKEN: "spunkram-test", REPLICATE_TOOLKIT_API_TOKEN: "toolkit-test" } },
   });
   return exports;
 }
@@ -90,8 +90,8 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
     },
     "@/lib/r2-storage": { uploadBufferToR2: async () => ({ url: "https://example.test/audio.mp3" }) },
     "@/lib/captions-chapters-receipt": {
-      issueCaptionsChaptersReceipt: ({ usageRunId }) => usageRunId ?? "receipt",
-      claimCaptionsChaptersReceipt: async token => ({ ok: Boolean(receipt), payload: { usageRunId: token } }),
+      issueCaptionsChaptersReceipt: ({ usageRunId, usageAccount }) => JSON.stringify({ usageRunId, usageAccount }),
+      claimCaptionsChaptersReceipt: async () => ({ ok: Boolean(receipt), payload: receipt || undefined }),
     },
     "@/lib/generation-languages": { LANGUAGE_NAMES: {} },
     "@/lib/generation-cost": metering,
@@ -153,20 +153,27 @@ test("a valid captions receipt still avoids charging again for chapters", async 
   assert.deepEqual(r.charges, [{ tool: "chapters", cost: 0 }]);
 });
 
-test("Spunkram passes its Captions usage run to Chapters through the receipt", async () => {
-  const cepClient = "spunkram-cep";
-  const captions = route("captions", { cepClient });
-  const result = await captions.call();
-  assert.equal(result.status, 200);
-  const runId = result.body.chaptersReceipt;
-  assert.match(runId, /^captions-chapters-/);
-  assert.deepEqual(captions.usageRuns, [["captions", runId]]);
+test("Captions and Chapters share a workflow ID only within the same account", async () => {
+  for (const [cepClient, account] of [[undefined, "default"], ["spunkram-cep", "spunkram"], ["gal-cep", "toolkit"]]) {
+    const captions = route("captions", { cepClient });
+    const result = await captions.call();
+    assert.equal(result.status, 200);
+    const token = result.body.chaptersReceipt;
+    const receipt = JSON.parse(token);
+    assert.equal(receipt.usageAccount, account);
+    assert.match(receipt.usageRunId, /^workflow-captions-/);
+    assert.deepEqual(captions.usageRuns, [["captions", receipt.usageRunId]]);
 
-  const chapters = route("chapters", { cepClient, receipt: true });
-  assert.equal((await chapters.call({ chaptersReceipt: runId })).status, 200);
-  assert.deepEqual(chapters.usageRuns, [["chapters", runId]]);
+    const chapters = route("chapters", { cepClient, receipt });
+    assert.equal((await chapters.call({ chaptersReceipt: token })).status, 200);
+    assert.deepEqual(chapters.usageRuns, [["chapters", receipt.usageRunId]]);
 
-  const standalone = route("chapters", { cepClient });
-  assert.equal((await standalone.call({ chaptersReceipt: runId })).status, 200);
-  assert.deepEqual(standalone.usageRuns, [["chapters", undefined]]);
+    const otherAccount = route("chapters", { cepClient, receipt: { ...receipt, usageAccount: "odinpro" } });
+    assert.equal((await otherAccount.call({ chaptersReceipt: token })).status, 200);
+    assert.deepEqual(otherAccount.usageRuns, [["chapters", undefined]]);
+
+    const standalone = route("chapters", { cepClient });
+    assert.equal((await standalone.call({ chaptersReceipt: token })).status, 200);
+    assert.deepEqual(standalone.usageRuns, [["chapters", undefined]]);
+  }
 });

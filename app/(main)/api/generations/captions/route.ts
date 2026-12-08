@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { aiAccountForUser } from "@/lib/ai-usage-shared";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -450,7 +451,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const usageRunId = access.user.cepClient === "spunkram-cep" ? `captions-chapters-${randomUUID()}` : undefined;
+    const usageRunId = `workflow-captions-${randomUUID()}`;
     const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(access.user, "captions", usageRunId) });
 
     return await withOdinAiOperation(req, access.user, "captions", form, () => withGenerationActivity(access.user, "captions", async () => {
@@ -682,6 +683,7 @@ export async function POST(req: NextRequest) {
             durationSeconds: meterSeconds,
             cost: finalCost,
             usageRunId,
+            usageAccount: aiAccountForUser(access.user),
           });
         }
       } catch (receiptErr) {

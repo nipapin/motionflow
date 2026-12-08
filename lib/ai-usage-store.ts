@@ -49,6 +49,25 @@ const nonnegative = (value: unknown): number | null => typeof value === "number"
 const tokenCount = (value: unknown) => {
   const number = nonnegative(value); return number !== null && Number.isSafeInteger(number) ? number : null;
 };
+function predictionTokens(prediction: Record<string, unknown>, metrics: Record<string, unknown>) {
+  const count = (side: "input" | "output") =>
+    tokenCount(metrics[`${side}_token_count`]) ??
+    tokenCount(metrics[`token_${side}_count`]) ??
+    tokenCount(metrics[`${side}_tokens`]);
+
+  const input = count("input");
+  const output = count("output");
+  if (input !== null && output !== null) return [input, output];
+
+  // Some Gemini text predictions expose the final counters only in the provider log.
+  const textGemini = prediction.model === "google/gemini-3.5-flash" || prediction.model === "google/gemini-3-flash";
+  const log = prediction.status === "succeeded" && textGemini && typeof prediction.logs === "string"
+    ? prediction.logs.trimEnd()
+    : "";
+  const counts = log.match(/(?:^|\r?\n)Text generation completed in [0-9.]+s\r?\nInput token count: (\d+)\r?\nOutput token count: (\d+)$/);
+  return [input ?? (counts ? tokenCount(Number(counts[1])) : null),
+    output ?? (counts ? tokenCount(Number(counts[2])) : null)];
+}
 function date(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? sqlDate(value) : null;
 }
@@ -60,6 +79,7 @@ export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity, con
       typeof p.model !== "string" || !p.model || p.model.length > 255 ||
       !AI_STATUSES.includes(p.status as typeof AI_STATUSES[number]) || !date(p.created_at)) return false;
   const metrics = p.metrics && typeof p.metrics === "object" ? p.metrics as Record<string, unknown> : {};
+  const [inputTokens, outputTokens] = predictionTokens(p, metrics);
   await ensureAiUsageSchema();
   await getPool().execute(`INSERT INTO ai_usage_predictions
     (prediction_id, account_key, model, status, created_at, completed_at, predict_seconds,
@@ -78,8 +98,7 @@ export async function saveAiPrediction(raw: unknown, user?: AiUsageIdentity, con
       user_email = COALESCE(VALUES(user_email), user_email), client = COALESCE(VALUES(client), client),
       observed_at = UTC_TIMESTAMP(3)`, [p.id, user ? aiAccountForUser(user) : "unknown", p.model, String(p.status),
     date(p.created_at), date(p.completed_at), nonnegative(metrics.predict_time), nonnegative(metrics.total_time),
-    tokenCount(metrics.input_token_count ?? metrics.token_input_count),
-    tokenCount(metrics.output_token_count ?? metrics.token_output_count),
+    inputTokens, outputTokens,
     user?.id == null ? null : `${user.source === "odin-bearer" ? "" : "mf:"}${user.id}`.slice(0, 191),
     user?.email?.trim().slice(0, 255) || null,
     user?.cepClient?.slice(0, 64) ?? null]);

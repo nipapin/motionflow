@@ -1,3 +1,4 @@
+import { aiAccountForUser } from "@/lib/ai-usage-shared";
 import { trackedReplicateFetch } from "@/lib/replicate-usage-fetch";
 import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { NextRequest, NextResponse } from "next/server";
@@ -561,7 +562,11 @@ export async function POST(req: NextRequest) {
               ? await claimCaptionsChaptersReceipt(receiptToken, user.id, odinAiOperationContext.getStore()?.operationId)
               : null;
           const receiptOk = receipt?.ok === true;
-          const usageRunId = receipt?.ok && user.cepClient === "spunkram-cep" ? receipt.payload?.usageRunId : undefined;
+          const usage = receipt?.ok ? receipt.payload : undefined;
+          const account = aiAccountForUser(user);
+          const legacyRun = account === "spunkram" && usage?.usageAccount === undefined &&
+              usage?.usageRunId?.startsWith("captions-chapters-");
+          const usageRunId = usage?.usageAccount === account || legacyRun ? usage?.usageRunId : undefined;
           const replicate = new Replicate({ auth: replicateApiToken, fetch: trackedReplicateFetch(user, "chapters", usageRunId) });
           const clientDuration = parseDurationSeconds(
               (body as { durationSeconds?: unknown } | null)?.durationSeconds,
