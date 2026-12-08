@@ -6,7 +6,6 @@ import { compileTestFixture } from "./lib/test-fixture-runtime.mjs";
 const discountId = "dsc_01m9bads101a6wv8vja360seag";
 const yearly = "pri_01m6k4t971k0zyc38j15grh0tw";
 const source = { account: "default", environment: "production" };
-const cutoff = "2026-12-09T00:00:00Z";
 const discount = {
   status: "active", type: "percentage", amount: "40", recur: false, enabled_for_checkout: false,
   restrict_to: [yearly], expires_at: null, usage_limit: null, times_used: 0,
@@ -27,19 +26,19 @@ function load(path, mocks, env = {}) {
   return exports;
 }
 
-test("personal offer uses paid historical purchases of exactly the two Library packs", async () => {
+test("personal offer uses qualifying paid purchases of either Library pack without a date cutoff", async () => {
   let owns = true;
   const lookups = [];
   const { getSpunkramLibraryOffer } = load("lib/spunkram-library-offer.ts", {
     "@/lib/db": { getPool: () => ({ async execute(sql, params) {
       assert.match(sql, /item_id IN \(414, 1138\)/);
       assert.match(sql, /status = 1\s+AND sold_price > 0/);
-      assert.match(sql, /UNIX_TIMESTAMP\(created_at\) < \?/);
-      assert.deepEqual(Array.from(params), [17, Date.parse(cutoff) / 1000]);
+      assert.doesNotMatch(sql, /created_at|UNIX_TIMESTAMP/);
+      assert.deepEqual(Array.from(params), [17]);
       return [owns ? [{}] : []];
     } }) },
     "@/lib/paddle-api": { async getCheckoutDiscount(id) { lookups.push(id); return discount; } },
-  }, { SPUNKRAM_LIBRARY_OFFER_CUTOFF_UTC: cutoff });
+  });
 
   const offer = await getSpunkramLibraryOffer(17, source, yearly);
   assert.equal(offer.id, discountId);
@@ -55,7 +54,7 @@ test("offer rejects Paddle settings that permit renewal, manual redemption or ot
   const { getSpunkramLibraryOffer } = load("lib/spunkram-library-offer.ts", {
     "@/lib/db": { getPool: () => ({ execute: async () => [[{}]] }) },
     "@/lib/paddle-api": { getCheckoutDiscount: async () => current },
-  }, { SPUNKRAM_LIBRARY_OFFER_CUTOFF_UTC: cutoff });
+  });
 
   for (const change of [
     { recur: true }, { enabled_for_checkout: true }, { restrict_to: null },

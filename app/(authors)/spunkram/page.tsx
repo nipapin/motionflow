@@ -14,7 +14,7 @@ import type { Product } from "@/lib/product-types";
 import { getSpunkramStorefrontItems } from "@/lib/market-items";
 import { productCardVideoSrc, productSoftwareLabel, productThumbnailUrl } from "@/lib/product-ui";
 import { SPUNKRAM_RESOLVE_ITEM_ID } from "@/lib/spunkram-projects";
-import { getSpunkramLibraryOffer, isSpunkramLibraryOfferConfigured } from "@/lib/spunkram-library-offer";
+import { getSpunkramLibraryOffer } from "@/lib/spunkram-library-offer";
 import { getSpunkramExtraGenPacks, SPUNKRAM_AUTHOR_ID, spunkramPricesForEnvironment } from "@/lib/spunkram-paddle-config";
 import { normalizeCepClient } from "@/lib/cep-client-registry";
 import { getSpunkramCurrentPlan } from "@/lib/spunkram-current-plan";
@@ -61,9 +61,7 @@ export default async function HomePage({
       return "unavailable" as const;
     }),
   ]);
-  const offerConfigured = isSpunkramLibraryOfferConfigured();
-  const showOfferBanner = offerConfigured || process.env.NODE_ENV === "development";
-  const user = offerConfigured && currentPlan === null ? await userPromise : null;
+  const user = currentPlan === null ? await userPromise : null;
   const offer = user ? await (async () => {
     const source = spunkramSourceForBuyer(user.id);
     const priceId = spunkramPricesForEnvironment(source.environment, source.account).ai_toolkit.yearly;
@@ -121,35 +119,33 @@ export default async function HomePage({
         className="mt-6"
       />
       <main className="relative z-1">
-        {showOfferBanner && (
-          <div className="mx-auto mb-3 max-w-7xl px-5 sm:px-8">
-            <section
-              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-[#a04fe1] bg-[#341071] bg-clip-padding px-5 py-4 text-white shadow-[0_6px_24px_-15px_#b33affbf] sm:px-6"
-              style={{
-                backgroundImage:
-                  "linear-gradient(90deg, rgb(24 7 53 / 0.5), transparent 76%), " +
-                  "radial-gradient(ellipse 48% 175% at 100% 0%, rgb(245 94 218 / 0.86), transparent 72%), " +
-                  "radial-gradient(ellipse 62% 190% at 82% 120%, rgb(125 31 255 / 0.84), transparent 74%), " +
-                  "linear-gradient(105deg, #251047 0%, #421093 57%, #7519c4 100%)",
-              }}
-            >
-              <div>
-                <h2 className="text-xl font-black leading-none tracking-tight sm:text-[26px]">
-                  <SpunkramText>{"Up to 40% off Editor AI"}</SpunkramText>
-                </h2>
-                <p className="mt-0.5 text-sm leading-snug text-white/95">
-                  <SpunkramText>{offer
-                    ? "Your Spunkram Library purchase unlocks 40% off your first year."
-                    : "First-year offer for eligible Spunkram Library owners."}</SpunkramText>
-                </p>
-              </div>
-              <a href="#pricing" className="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg bg-linear-to-br from-fuchsia-100 via-fuchsia-200 to-violet-300 px-3.5 py-1.5 text-sm font-bold text-[#2d0b50] shadow-[0_3px_14px_#29074b55] transition-[filter] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
-                <SpunkramText>{"Get Now"}</SpunkramText>
-                <span aria-hidden="true">↓</span>
-              </a>
-            </section>
-          </div>
-        )}
+        <div className="mx-auto mb-3 max-w-7xl px-5 sm:px-8">
+          <section
+            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-[#a04fe1] bg-[#341071] bg-clip-padding px-5 py-4 text-white shadow-[0_6px_24px_-15px_#b33affbf] sm:px-6"
+            style={{
+              backgroundImage:
+                "linear-gradient(90deg, rgb(24 7 53 / 0.5), transparent 76%), " +
+                "radial-gradient(ellipse 48% 175% at 100% 0%, rgb(245 94 218 / 0.86), transparent 72%), " +
+                "radial-gradient(ellipse 62% 190% at 82% 120%, rgb(125 31 255 / 0.84), transparent 74%), " +
+                "linear-gradient(105deg, #251047 0%, #421093 57%, #7519c4 100%)",
+            }}
+          >
+            <div>
+              <h2 className="text-xl font-black leading-none tracking-tight sm:text-[26px]">
+                <SpunkramText>{"Up to 40% off Editor AI"}</SpunkramText>
+              </h2>
+              <p className="mt-0.5 text-sm leading-snug text-white/95">
+                <SpunkramText>{offer
+                  ? "Your Spunkram Library purchase unlocks 40% off your first year."
+                  : "First-year offer for eligible Spunkram Library owners."}</SpunkramText>
+              </p>
+            </div>
+            <a href="#pricing" className="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-lg bg-linear-to-br from-fuchsia-100 via-fuchsia-200 to-violet-300 px-3.5 py-1.5 text-sm font-bold text-[#2d0b50] shadow-[0_3px_14px_#29074b55] transition-[filter] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+              <SpunkramText>{"Get Now"}</SpunkramText>
+              <span aria-hidden="true">↓</span>
+            </a>
+          </section>
+        </div>
         <Hero />
         <Projects projects={projects} />
         <Showcase />
