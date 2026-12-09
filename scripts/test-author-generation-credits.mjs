@@ -65,6 +65,7 @@ function fixture({ admin = { id: 6, email: "admin@example.test" }, failAudit = f
       fetchCreditsRowLocked: async (u, a) => { events.push({ lock: [u, a] }); return { extra_balance: balances.get(`${u}:${a}`) }; },
       incrementPurchasedExtraBalance: async (u, n, connection, a) => { assert.equal(connection, conn); balances.set(`${u}:${a}`, balances.get(`${u}:${a}`) + n); },
       getExtraBalance: async (u, a) => balances.get(`${u}:${a}`) ?? 0,
+      grantSpunkramWelcomeGift: async () => {},
       getSubscriptionAdjustment: async () => 0,
     },
     "@/lib/subscriptions": { getMotionflowGenerationContext: async () => ({ plan: "none" }) },
@@ -146,4 +147,76 @@ test("an overflowing balance is rejected without changing credits", async () => 
   const f = fixture(); f.balances.set("7:1691", 2_147_483_647);
   assert.equal((await f.route.POST(postRequest({ amount: 1, requestId }), ctx())).status, 400);
   assert.equal(f.balances.get("7:1691"), 2_147_483_647);
+});
+
+test("Spunkram awards a Free account ten extra credits once, even after they are spent", async () => {
+  let extra = 4;
+  let claimed = false;
+  let paidPack = false;
+  let receivedPackGift = false;
+  let transactions = 0;
+  const conn = {
+    async beginTransaction() { transactions++; },
+    async commit() {},
+    async rollback() { assert.fail("Unexpected rollback"); },
+    release() {},
+    async execute(sql, params) {
+      if (sql.startsWith("INSERT INTO `user_generation_credits`")) return [{}];
+      if (sql.includes("SELECT extra_balance, subscription_adjustment")) return [[{ extra_balance: extra }]];
+      if (sql.startsWith("SELECT 1 FROM user_generation_credit_audit")) return [claimed ? [{}] : []];
+      if (sql.startsWith("UPDATE user_generation_credits")) {
+        assert.deepEqual(params, [10, 7, 1691]);
+        extra += params[0];
+        return [{}];
+      }
+      if (sql.startsWith("INSERT INTO user_generation_credit_audit")) {
+        assert.deepEqual(params.slice(0, 3), [7, 1691, "spunkram_welcome_gift"]);
+        claimed = true;
+        return [{}];
+      }
+      assert.fail(sql);
+    },
+  };
+  const pool = {
+    async query() {},
+    async getConnection() { return conn; },
+    async execute(sql, params) {
+      if (sql.includes("COUNT(*) AS c")) return [[{ c: 1 }]];
+      if (sql.includes("FROM user_generation_credit_audit")) {
+        assert.equal(params[3], "b9c17280-6092-4f26-8663-292aeb0c2906");
+        return [claimed || receivedPackGift ? [{}] : []];
+      }
+      if (sql.includes("FROM sold_items")) return [paidPack ? [{}] : []];
+      assert.fail(sql);
+    },
+  };
+  const load = loader({
+    "@/lib/db": { getPool: () => pool },
+    "@/lib/account-audit": {},
+    "@/lib/spunkram-paddle-config": { SPUNKRAM_AUTHOR_ID: 1691 },
+  });
+  const { grantSpunkramWelcomeGift } = load("@/lib/user-generation-credits");
+
+  await grantSpunkramWelcomeGift(7, 1691, true);
+  await grantSpunkramWelcomeGift(7, 4141, false);
+  paidPack = true;
+  await grantSpunkramWelcomeGift(7, 1691, false);
+  assert.equal(transactions, 0);
+  assert.equal(extra, 4);
+
+  paidPack = false;
+  receivedPackGift = true;
+  await grantSpunkramWelcomeGift(7, 1691, false);
+  assert.equal(transactions, 0);
+  assert.equal(extra, 4);
+
+  receivedPackGift = false;
+  await grantSpunkramWelcomeGift(7, 1691, false);
+  assert.equal(extra, 14);
+  assert.equal(transactions, 1);
+
+  extra = 0;
+  await grantSpunkramWelcomeGift(7, 1691, false);
+  assert.equal(extra, 0);
+  assert.equal(transactions, 1);
 });

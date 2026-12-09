@@ -246,9 +246,6 @@ export function OtherProjects({ project }: { project: Project }) {
         <h2 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
           <SpunkramText>{"Other projects"}</SpunkramText>
         </h2>
-        <p className="mt-2 text-muted">
-          <SpunkramText>{"The DaVinci Resolve pack is a separate one-time purchase."}</SpunkramText>
-        </p>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <ProjectCard project={project} includedInSubscription={false} />
         </div>

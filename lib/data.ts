@@ -87,7 +87,7 @@ export const spunkramSubscriptionTiers: SpunkramSubscriptionTier[] = [
     name: "Free Plan",
     monthlyPrice: 0,
     yearlyPrice: 0,
-    features: ["300+ free elements", "Stock footage", "Commercial license"],
+    features: ["300+ free elements", "Stock footage", "Commercial license", "10 free generations"],
   },
   {
     id: "library",

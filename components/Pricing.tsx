@@ -331,7 +331,10 @@ export function Pricing({ currentPlan, libraryOfferPercent }: {
                         {firstYearPrice === undefined ? (
                           <SpunkramText values={{ amount: billingAmount ?? "" }}>{billingNote}</SpunkramText>
                         ) : (
-                          <><del className="mr-1.5">{billingAmount}</del><SpunkramText values={{ amount: `$${firstYearPrice.toFixed(2)}` }}>{"${amount} for the first year"}</SpunkramText></>
+                          <>
+                            <del className="mr-1.5">{billingAmount}</del>
+                            <SpunkramText>{"First year · billed annually"}</SpunkramText>
+                          </>
                         )}
                       </p>
                     </div>
@@ -342,11 +345,15 @@ export function Pricing({ currentPlan, libraryOfferPercent }: {
                     )}
                   </div>
 
-                  <div className="mt-7 flex items-end gap-2">
-                    <span className="text-5xl font-semibold tracking-tight text-foreground tabular-nums leading-none">
-                      {isFree ? t("Free") : firstYearPrice === undefined ? `$${amount.toFixed(1)}` : `$${(firstYearPrice / 12).toFixed(2)}`}
+                  <div className="mt-7 flex flex-wrap items-end gap-x-2 gap-y-1">
+                    <span className={`font-semibold leading-none tracking-tight text-foreground tabular-nums ${firstYearPrice === undefined ? "text-5xl" : "text-4xl xl:text-5xl"}`}>
+                      {isFree ? t("Free") : `$${firstYearPrice?.toFixed(2) ?? amount.toFixed(1)}`}
                     </span>
-                    {!isFree && <span className="pb-1 text-sm text-subtle"><SpunkramText>{"/ month"}</SpunkramText></span>}
+                    {!isFree && (
+                      <span className="pb-1 text-sm text-subtle">
+                        <SpunkramText>{firstYearPrice === undefined ? "/ month" : "/ year"}</SpunkramText>
+                      </span>
+                    )}
                   </div>
 
                   {offerPercent && (

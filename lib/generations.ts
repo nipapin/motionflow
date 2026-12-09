@@ -14,6 +14,7 @@ import {
   decrementExtraBalanceOne,
   fetchCreditsRowLocked,
   getExtraBalance,
+  grantSpunkramWelcomeGift,
   getSubscriptionAdjustment,
   subscriptionAdjustmentFromRow,
 } from "@/lib/user-generation-credits";
@@ -408,6 +409,7 @@ export async function getCepSpunkramGenerationsStatus(
 ): Promise<GenerationStatus> {
   await ensureTable();
   await ensureUserGenerationCreditsSchema();
+  await grantSpunkramWelcomeGift(userId, authorId, authorSubscribed);
 
   const hasSubscription = authorSubscribed;
   const limit = Math.max(0, monthlyLimit);
@@ -444,6 +446,7 @@ export async function consumeCepSpunkramGeneration(
   const units = Math.max(0, Math.floor(Number(amount) || 0));
   await ensureTable();
   await ensureUserGenerationCreditsSchema();
+  await grantSpunkramWelcomeGift(userId, authorId, authorSubscribed);
   const pool = getPool();
   const conn = await pool.getConnection();
   try {

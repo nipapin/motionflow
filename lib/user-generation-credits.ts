@@ -317,6 +317,60 @@ export async function incrementPurchasedExtraBalance(
   );
 }
 
+/** Award ten extra credits once when a free Spunkram account uses the extension. */
+export async function grantSpunkramWelcomeGift(
+  userId: number,
+  authorId: number,
+  authorSubscribed: boolean,
+): Promise<void> {
+  if (authorId !== SPUNKRAM_AUTHOR_ID || authorSubscribed) return;
+
+  const action = "spunkram_welcome_gift";
+  const amount = 10;
+  const pool = getPool();
+  // The earlier pack-owner gift still counts if its purchase has since been removed.
+  const packOwnerGiftId = "b9c17280-6092-4f26-8663-292aeb0c2906";
+  const auditParams = [userId, authorId, action, packOwnerGiftId];
+  const auditQuery =
+    "SELECT 1 FROM user_generation_credit_audit WHERE user_id = ? AND author_id = ? " +
+    "AND (action = ? OR (action = 'admin_add_extra' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.requestId')) = ?)) LIMIT 1";
+  const [claimed] = await pool.execute<RowDataPacket[]>(auditQuery, auditParams);
+  if (claimed.length) return;
+
+  const [purchases] = await pool.execute<RowDataPacket[]>(
+    "SELECT 1 FROM sold_items WHERE buyer_id = ? AND author_id = ? AND status = 1 AND sold_price > 0 LIMIT 1",
+    [userId, authorId],
+  );
+  if (purchases.length) return;
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await ensureCreditsRowForUser(userId, authorId, conn);
+    const balance = await fetchCreditsRowLocked(userId, authorId, conn);
+    if (!balance) throw new Error("Missing Spunkram credit balance");
+
+    // The balance lock serializes claims with concurrent requests and paid credit changes.
+    const [previous] = await conn.execute<RowDataPacket[]>(auditQuery + " FOR UPDATE", auditParams);
+    if (!previous.length) {
+      await conn.execute(
+        "UPDATE user_generation_credits SET extra_balance = extra_balance + ? WHERE user_id = ? AND author_id = ?",
+        [amount, userId, authorId],
+      );
+      await conn.execute(
+        "INSERT INTO user_generation_credit_audit (user_id, author_id, action, payload, note) VALUES (?, ?, ?, ?, ?)",
+        [userId, authorId, action, JSON.stringify({ amount }), "One-time Spunkram Free welcome gift"],
+      );
+    }
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
 export async function recordCreditAudit(
   userId: number,
   action: string,
