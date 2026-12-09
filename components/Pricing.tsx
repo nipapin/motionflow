@@ -298,6 +298,7 @@ export function Pricing({ currentPlan, libraryOfferPercent }: {
             const { amount, billingNote, billingAmount } = tierDisplayPrice(tier, billing);
             const offerPercent = !plan && tier.id === "ai_toolkit" && billing === "yearly" ? libraryOfferPercent : undefined;
             const firstYearPrice = offerPercent ? Math.round(tier.yearlyPrice * (100 - offerPercent)) / 100 : undefined;
+            const monthlyPrice = firstYearPrice === undefined ? amount.toFixed(1) : (firstYearPrice / 12).toFixed(2);
             const isOpening = openingTier === tier.id;
             const isFree = tier.id === "free";
             const isCurrent = plan?.tier === tier.id && (!plan.billing || plan.billing === billing);
@@ -333,7 +334,7 @@ export function Pricing({ currentPlan, libraryOfferPercent }: {
                         ) : (
                           <>
                             <del className="mr-1.5">{billingAmount}</del>
-                            <SpunkramText>{"First year · billed annually"}</SpunkramText>
+                            <SpunkramText values={{ amount: `$${firstYearPrice.toFixed(2)}` }}>{"First year · ${amount} billed upfront"}</SpunkramText>
                           </>
                         )}
                       </p>
@@ -346,12 +347,12 @@ export function Pricing({ currentPlan, libraryOfferPercent }: {
                   </div>
 
                   <div className="mt-7 flex flex-wrap items-end gap-x-2 gap-y-1">
-                    <span className={`font-semibold leading-none tracking-tight text-foreground tabular-nums ${firstYearPrice === undefined ? "text-5xl" : "text-4xl xl:text-5xl"}`}>
-                      {isFree ? t("Free") : `$${firstYearPrice?.toFixed(2) ?? amount.toFixed(1)}`}
+                    <span className="text-5xl font-semibold leading-none tracking-tight text-foreground tabular-nums">
+                      {isFree ? t("Free") : `$${monthlyPrice}`}
                     </span>
                     {!isFree && (
                       <span className="pb-1 text-sm text-subtle">
-                        <SpunkramText>{firstYearPrice === undefined ? "/ month" : "/ year"}</SpunkramText>
+                        <SpunkramText>{"/ month"}</SpunkramText>
                       </span>
                     )}
                   </div>
