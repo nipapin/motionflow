@@ -26,13 +26,14 @@ function load(path, mocks, env = {}) {
   return exports;
 }
 
-test("personal offer uses qualifying paid purchases of either Library pack without a date cutoff", async () => {
+test("personal offer includes paid purchases and admin grants for either Library pack", async () => {
   let owns = true;
   const lookups = [];
   const { getSpunkramLibraryOffer } = load("lib/spunkram-library-offer.ts", {
     "@/lib/db": { getPool: () => ({ async execute(sql, params) {
       assert.match(sql, /item_id IN \(414, 1138\)/);
-      assert.match(sql, /status = 1\s+AND sold_price > 0/);
+      assert.match(sql, /status = 1\s+AND \(`system` = 'admin' OR \(sold_price > 0/);
+      assert.match(sql, /`system` NOT IN \('campaign', 'gift', 'paddle_sandbox'\)/);
       assert.doesNotMatch(sql, /created_at|UNIX_TIMESTAMP/);
       assert.deepEqual(Array.from(params), [17]);
       return [owns ? [{}] : []];
