@@ -5,6 +5,7 @@ import { useServerTable } from "@/hooks/use-server-table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  ChevronRight,
   Loader2,
   Puzzle,
   RefreshCw,
@@ -30,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -42,6 +44,7 @@ import {
 import { ExtensionsGiveAccessDialog } from "@/components/extensions-give-access-dialog";
 import { AuthorBulkGenerations } from "@/components/author-bulk-generations";
 import { cn } from "@/lib/utils";
+import type { CepDeviceError, CepErrorCursor } from "@/lib/cep-error-reports";
 import { DateFilter, FilterSelect, UserCsvExport } from "@/components/user-list-controls";
 import { ADMIN_USER_SOLD_FILTERS, ADMIN_USER_SUB_FILTERS, ADMIN_USER_VERIFIED_FILTERS } from "@/lib/admin-users-shared";
 import { DEFAULT_EXTENSION_USER_FILTERS, DEVICE_FILTERS, MAILING_FILTERS, SUB_SOURCE_FILTERS, validateUserDateRanges, type ExtensionUserFilters } from "@/lib/user-list-filters";
@@ -165,6 +168,126 @@ function formatWhen(iso: string | null): string {
   } catch {
     return iso;
   }
+}
+
+function UserErrorsSheet({ authorId, user, onClose, trigger }: {
+  authorId: number;
+  user: ExtensionUserGroup;
+  onClose: () => void;
+  trigger: HTMLButtonElement;
+}) {
+  const [errors, setErrors] = useState<CepDeviceError[]>([]);
+  const [next, setNext] = useState<CepErrorCursor | null>(null);
+  const [request, setRequest] = useState<{ before: CepErrorCursor | null }>({ before: null });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams();
+    if (request.before) {
+      query.set("before", request.before.occurred_at);
+      query.set("beforeId", String(request.before.id));
+    }
+
+    async function load() {
+      try {
+        const response = await fetch(
+          `/api/extensions/${authorId}/users/${user.user_id}/errors?${query}`,
+          { signal: controller.signal },
+        );
+        if (response.status === 403) throw new Error("You no longer have access to these reports.");
+        if (!response.ok) throw new Error("Could not load error reports.");
+        const page: { errors: CepDeviceError[]; next: CepErrorCursor | null } = await response.json();
+        if (controller.signal.aborted) return;
+        setErrors((previous) => request.before ? [...previous, ...page.errors] : page.errors);
+        setNext(page.next);
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setError(failure instanceof Error ? failure.message : "Could not load error reports.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+
+    void load();
+    return () => controller.abort();
+  }, [authorId, user.user_id, request]);
+
+  function loadPage(before: CepErrorCursor | null) {
+    setError(null);
+    setLoading(true);
+    setRequest({ before });
+  }
+
+  return (
+    <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent
+        className="w-full gap-0 sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          trigger.focus();
+        }}
+      >
+        <SheetHeader className="shrink-0 border-b border-border/50 px-5 py-5 pr-12">
+          <SheetTitle>Extension errors</SheetTitle>
+          <SheetDescription className="break-all">
+            {user.name || user.email} · user_{user.user_id}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto p-5" aria-busy={loading}>
+          <ol className="space-y-3">
+            {errors.map((report) => {
+              const application = [report.host_app, report.host_version].filter(Boolean).join(" ");
+              return (
+                <li key={report.id} className="min-w-0 space-y-2 rounded-lg border border-border/60 bg-card/40 p-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <span className="text-xs font-medium capitalize text-amber-600 dark:text-amber-400">
+                      {report.severity}
+                    </span>
+                    <time className="text-xs tabular-nums text-muted-foreground" dateTime={report.occurred_at}>
+                      {formatWhen(report.occurred_at)}
+                    </time>
+                  </div>
+                  <p className="wrap-anywhere text-sm font-medium">{report.action}</p>
+                  {report.error_code && <p className="wrap-anywhere font-mono text-xs text-muted-foreground">{report.error_code}</p>}
+                  <p className="wrap-anywhere whitespace-pre-wrap text-sm text-muted-foreground">{report.error}</p>
+                  <p className="wrap-anywhere text-xs text-muted-foreground">
+                    {[
+                      report.device_name || `Device #${report.device_id}`,
+                      application,
+                      report.extension_version && `Extension ${report.extension_version}`,
+                      report.os,
+                    ].filter(Boolean).join(" · ")}
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+          {loading && (
+            <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading reports…
+            </p>
+          )}
+          {error && (
+            <div className="space-y-2 py-4">
+              <p role="alert" className="text-sm text-muted-foreground">{error}</p>
+              <Button variant="outline" size="sm" onClick={() => loadPage(request.before)}>Try again</Button>
+            </div>
+          )}
+          {!loading && !error && errors.length === 0 && (
+            <p className="text-sm text-muted-foreground">No error reports for this user’s active devices.</p>
+          )}
+          {!loading && !error && next && (
+            <Button className="mt-4 w-full" variant="outline" onClick={() => loadPage(next)}>
+              Load older reports
+            </Button>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
 }
 
 function fingerprintHint(raw: string | null): string {
@@ -367,6 +490,10 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
   const [packsLoading, setPacksLoading] = useState(false);
   const [packsError, setPacksError] = useState<string | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Set<string>>(new Set());
+  const [errorsTarget, setErrorsTarget] = useState<{
+    user: ExtensionUserGroup;
+    trigger: HTMLButtonElement;
+  } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<RevokeTarget | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [giveAccessOpen, setGiveAccessOpen] = useState(false);
@@ -747,9 +874,16 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
                           None
                         </span>
                       ) : (
-                        <span className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                        <button
+                          type="button"
+                          aria-haspopup="dialog"
+                          aria-label={`View ${errors} error reports for ${group.name || group.email}`}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-amber-600 hover:bg-amber-500/10 focus-visible:outline focus-visible:outline-ring dark:text-amber-400"
+                          onClick={(event) => setErrorsTarget({ user: group, trigger: event.currentTarget })}
+                        >
                           {errors}
-                        </span>
+                          <ChevronRight className="size-3.5" aria-hidden="true" />
+                        </button>
                       )}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -804,6 +938,16 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
           </Button>
         </div>
       ) : null}
+
+      {errorsTarget && (
+        <UserErrorsSheet
+          key={`${authorId}:${errorsTarget.user.user_id}`}
+          authorId={authorId}
+          user={errorsTarget.user}
+          trigger={errorsTarget.trigger}
+          onClose={() => setErrorsTarget(null)}
+        />
+      )}
 
       {/* Devices modal */}
       <Dialog

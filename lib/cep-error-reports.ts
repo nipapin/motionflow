@@ -35,6 +35,48 @@ export type CepErrorReportSummary = {
   occurred_at: string;
 };
 
+export type CepDeviceError = CepErrorReportSummary & {
+  device_id: number;
+  device_name: string | null;
+  host_app: string | null;
+  host_version: string | null;
+  extension_version: string | null;
+  os: string | null;
+};
+
+export type CepErrorCursor = { occurred_at: string; id: number };
+
+export async function listExtensionUserErrors(
+  userId: number,
+  client: string,
+  before: CepErrorCursor | null,
+): Promise<{ errors: CepDeviceError[]; next: CepErrorCursor | null }> {
+  await ensureSchema();
+  const pageSize = 25;
+  const timestamp = before?.occurred_at.slice(0, 19).replace("T", " ") ?? null;
+  const [rows] = await getPool().execute<(RowDataPacket & CepDeviceError)[]>(
+    `SELECT e.id, e.device_id, d.name AS device_name, e.action, e.error,
+            e.error_code, e.severity,
+            DATE_FORMAT(e.occurred_at, '%Y-%m-%dT%H:%i:%s.000Z') AS occurred_at,
+            COALESCE(e.host_app_name, e.host_app_id) AS host_app,
+            e.host_version, e.extension_version, e.os
+     FROM \`${CEP_ERROR_REPORTS_TABLE}\` e
+     JOIN cep_devices d ON d.id = e.device_id
+     WHERE d.user_id = ? AND d.client = ? AND d.revoked_at IS NULL
+       AND e.user_id = d.user_id
+       ${before ? "AND (e.occurred_at < ? OR (e.occurred_at = ? AND e.id < ?))" : ""}
+     ORDER BY e.occurred_at DESC, e.id DESC
+     LIMIT ?`,
+    [userId, client, ...(before ? [timestamp, timestamp, before.id] : []), pageSize + 1],
+  );
+  const errors = rows.slice(0, pageSize);
+  const last = errors.at(-1);
+  return {
+    errors,
+    next: rows.length > pageSize && last ? { occurred_at: last.occurred_at, id: Number(last.id) } : null,
+  };
+}
+
 export async function ensureSchema(): Promise<void> {
   if (schemaEnsured) return;
   const pool = getPool();
