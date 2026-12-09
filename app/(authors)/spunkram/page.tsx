@@ -15,6 +15,7 @@ import type { Product } from "@/lib/product-types";
 import { getSpunkramStorefrontItems } from "@/lib/market-items";
 import { productCardVideoSrc, productSoftwareLabel, productThumbnailUrl } from "@/lib/product-ui";
 import { SPUNKRAM_RESOLVE_ITEM_ID } from "@/lib/spunkram-projects";
+import { readLatestManifestFromR2 } from "@/lib/spunkram-release";
 import { getSpunkramLibraryOffer } from "@/lib/spunkram-library-offer";
 import { getSpunkramExtraGenPacks, SPUNKRAM_AUTHOR_ID, spunkramPricesForEnvironment } from "@/lib/spunkram-paddle-config";
 import { normalizeCepClient } from "@/lib/cep-client-registry";
@@ -58,12 +59,16 @@ export default async function HomePage({
     ?.split(",")[0]?.trim().toLowerCase().split(":")[0];
   const itemPath = host === "spunkram.motionflow.pro" ? "/item" : "/spunkram/item";
   const userPromise = getSessionUser();
-  const [items, extraBuyerId, currentPlan] = await Promise.all([
+  const [items, extraBuyerId, currentPlan, extensionRelease] = await Promise.all([
     getSpunkramStorefrontItems(),
     extraCheckoutBuyer(extraCheckout),
     userPromise.then((user) => user ? getSpunkramCurrentPlan(user.id) : null).catch((error) => {
       console.error("[spunkram] current plan unavailable", error);
       return "unavailable" as const;
+    }),
+    readLatestManifestFromR2("spunkram").catch((error) => {
+      console.error("[spunkram] extension release unavailable", error);
+      return null;
     }),
   ]);
   const user = currentPlan === null ? await userPromise : null;
@@ -151,7 +156,7 @@ export default async function HomePage({
             </section>
           </div>
         )}
-        <Hero />
+        <Hero extensionVersion={extensionRelease?.version} />
         <Projects projects={projects} />
         <Showcase />
         <Pricing currentPlan={currentPlan} libraryOfferPercent={offer?.percent} />

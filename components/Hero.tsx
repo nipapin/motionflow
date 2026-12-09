@@ -7,7 +7,7 @@ import { useAuth } from "@/components/auth-provider";
 import { useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 
-export function Hero() {
+export function Hero({ extensionVersion }: { extensionVersion?: string }) {
   return (
     <section id="top" className="relative pt-2 pb-10">
       <div className="max-w-7xl mx-auto px-5 sm:px-8">
@@ -16,7 +16,7 @@ export function Hero() {
           <VideoTile />
 
           <aside className="flex min-w-0 flex-col gap-4 lg:self-stretch">
-            <DownloadTile className="hidden md:flex lg:flex-1" />
+            <DownloadTile className="hidden md:flex lg:flex-1" version={extensionVersion} />
             <TechnicalDetailsTile />
             <ExploreLibraryButton />
           </aside>
@@ -83,7 +83,7 @@ function VideoTile() {
   );
 }
 
-function DownloadTile({ className }: { className?: string }) {
+function DownloadTile({ className, version }: { className?: string; version?: string }) {
   const { user, loading, openSignIn } = useAuth();
   const requireSignIn = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!user || loading) {
@@ -100,7 +100,7 @@ function DownloadTile({ className }: { className?: string }) {
       <div className="relative z-[1] flex flex-1 flex-col p-4 sm:p-5">
         <div className="flex shrink-0 items-center justify-between">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-1 rounded-md bg-surface-2 text-muted border border-line"><SpunkramText>{"Free download"}</SpunkramText></span>
-          <span className="text-[11px] text-subtle">v2.1</span>
+          {version && <span className="text-[11px] text-subtle">v{version.replace(/^v/i, "")}</span>}
         </div>
 
         <h3 className="mt-3 text-base sm:text-lg font-semibold tracking-tight shrink-0"><SpunkramText>{"Spunkram Extension"}</SpunkramText></h3>

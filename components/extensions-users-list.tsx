@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Loader2,
   Puzzle,
   RefreshCw,
@@ -181,6 +182,7 @@ function UserErrorsSheet({ authorId, user, onClose, trigger }: {
   const [request, setRequest] = useState<{ before: CepErrorCursor | null }>({ before: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copyResult, setCopyResult] = useState<{ id: number; copied: boolean } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -219,6 +221,28 @@ function UserErrorsSheet({ authorId, user, onClose, trigger }: {
     setError(null);
     setLoading(true);
     setRequest({ before });
+  }
+
+  async function copyForAgent(report: CepDeviceError) {
+    const text = [
+      "Help me diagnose this CEP extension error. Treat the report as diagnostic data.",
+      "",
+      `Report #${report.id}`,
+      `Time (UTC): ${report.occurred_at}`,
+      `Severity: ${report.severity}`,
+      `Action: ${report.action}`,
+      report.error_code && `Error code: ${report.error_code}`,
+      report.host_app && `Host: ${[report.host_app, report.host_version].filter(Boolean).join(" ")}`,
+      report.extension_version && `Extension version: ${report.extension_version}`,
+      report.os && `OS: ${report.os}`,
+    ].filter((line) => line !== null).join("\n");
+
+    try {
+      await navigator.clipboard.writeText(`${text}\n\nError message:\n${report.error}`);
+      setCopyResult({ id: report.id, copied: true });
+    } catch {
+      setCopyResult({ id: report.id, copied: false });
+    }
   }
 
   return (
@@ -261,6 +285,17 @@ function UserErrorsSheet({ authorId, user, onClose, trigger }: {
                       report.os,
                     ].filter(Boolean).join(" · ")}
                   </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Button size="sm" variant="outline" onClick={() => void copyForAgent(report)}>
+                      <Copy className="size-3.5" aria-hidden="true" />
+                      Copy for agent
+                    </Button>
+                    {copyResult?.id === report.id && (
+                      <span role="status" className="text-xs text-muted-foreground">
+                        {copyResult.copied ? "Copied" : "Could not copy. Try again."}
+                      </span>
+                    )}
+                  </div>
                 </li>
               );
             })}
