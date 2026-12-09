@@ -66,8 +66,8 @@ export async function listExtensionUserErrors(
        AND e.user_id = d.user_id
        ${before ? "AND (e.occurred_at < ? OR (e.occurred_at = ? AND e.id < ?))" : ""}
      ORDER BY e.occurred_at DESC, e.id DESC
-     LIMIT ?`,
-    [userId, client, ...(before ? [timestamp, timestamp, before.id] : []), pageSize + 1],
+     LIMIT ${pageSize + 1}`,
+    [userId, client, ...(before ? [timestamp, timestamp, before.id] : [])],
   );
   const errors = rows.slice(0, pageSize);
   const last = errors.at(-1);
