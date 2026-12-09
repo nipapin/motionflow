@@ -67,14 +67,32 @@ test("offer rejects Paddle settings that permit renewal, manual redemption or ot
   }
 });
 
-function checkoutFixture({ eligible = true } = {}) {
+const initialAttempt = "fc4c48e2-575a-4606-93f8-65c9e56697e7";
+const retryAttempt = "f0c7fea5-ba9d-45fb-93e4-dff9f27b0be9";
+
+function checkoutFixture({ eligible = true, transactionStatus = "ready" } = {}) {
   const created = [];
+  const cancelled = [];
+  let intent;
   const connection = {
     query: async () => [[{ acquired: 1 }]],
-    execute: async () => [[]],
+    execute: async (sql, parameters) => {
+      if (sql.startsWith("SELECT attempt_id")) return [intent ? [intent] : []];
+      if (sql.startsWith("INSERT INTO spunkram_checkout_intents")) {
+        const [, , attempt_id, transaction_id, price_id] = parameters;
+        intent = { attempt_id, transaction_id, price_id, expired: 0 };
+      } else if (sql.startsWith("UPDATE spunkram_checkout_intents")) {
+        intent.attempt_id = parameters[0];
+      } else if (sql.startsWith("DELETE FROM spunkram_checkout_intents")) {
+        intent = undefined;
+      } else {
+        assert.fail("Unexpected checkout query: " + sql);
+      }
+      return [{}];
+    },
     release() {},
   };
-  const { POST } = load("app/(main)/api/spunkram/subscription-checkout/route.ts", {
+  const { POST, DELETE } = load("app/(main)/api/spunkram/subscription-checkout/route.ts", {
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     "@/lib/auth/get-session-user": { getSessionUser: async () => ({ id: 17 }) },
     "@/lib/cep-entitlements": { getActiveAuthorSubscription: async () => ({ active: false }) },
@@ -88,18 +106,30 @@ function checkoutFixture({ eligible = true } = {}) {
       },
     },
     "@/lib/paddle-actual": { isSpunkramSandboxBuyer: () => false, spunkramSourceForBuyer: () => source },
-    "@/lib/paddle-api": { createCheckoutTransaction: async (price, _data, _account, offer) => {
-      created.push({ price, offer });
-      return { id: "txn_fixture", discount_id: offer };
-    } },
+    "@/lib/paddle-api": {
+      createCheckoutTransaction: async (price, _data, _account, offer) => {
+        created.push({ price, offer });
+        return { id: `txn_fixture_${created.length}`, discount_id: offer };
+      },
+      getTransaction: async () => ({ status: transactionStatus, discount_id: created.at(-1).offer }),
+      cancelCheckoutTransaction: async (id) => {
+        cancelled.push(id);
+        return { status: "canceled" };
+      },
+    },
     "@/lib/spunkram-paddle-credentials": { isSpunkramCheckoutEnabled: async () => true, spunkramLocalSandbox: false },
     "@/lib/spunkram-paddle-config": { SPUNKRAM_AUTHOR_ID: 1691, spunkramPricesForEnvironment: () => ({
       ai_toolkit: { yearly, monthly: "pri_ai_monthly" }, library: { yearly: "pri_editor_yearly" },
     }) },
   });
-  return { created, checkout: (fields) => POST({ json: async () => ({
-    attemptId: "fc4c48e2-575a-4606-93f8-65c9e56697e7", tier: "ai_toolkit", billing: "yearly", ...fields,
-  }) }) };
+  return {
+    created,
+    cancelled,
+    checkout: (fields) => POST({ json: async () => ({
+      attemptId: initialAttempt, tier: "ai_toolkit", billing: "yearly", ...fields,
+    }) }),
+    close: (attemptId) => DELETE({ json: async () => ({ attemptId }) }),
+  };
 }
 
 test("annual Editor AI checkout applies the offer on the server without trusting the client", async () => {
@@ -117,8 +147,37 @@ test("annual Editor AI checkout applies the offer on the server without trusting
 
   const otherPlans = checkoutFixture();
   await otherPlans.checkout({ billing: "monthly" });
+  await otherPlans.close(initialAttempt);
   await otherPlans.checkout({ tier: "library" });
   assert.deepEqual(otherPlans.created, [
     { price: "pri_ai_monthly", offer: undefined }, { price: "pri_editor_yearly", offer: undefined },
   ]);
+});
+
+test("returning to the annual Editor AI checkout reuses the discounted transaction", async () => {
+  const owner = checkoutFixture();
+  const first = await owner.checkout({ expectLibraryOffer: true });
+  const blocked = await owner.checkout({ attemptId: retryAttempt, tier: "library" });
+  assert.equal(blocked.body.error, "checkout_pending");
+
+  const retry = await owner.checkout({ attemptId: retryAttempt, expectLibraryOffer: true });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.transactionId, first.body.transactionId);
+  assert.equal(retry.body.libraryOfferApplied, true);
+  assert.deepEqual(owner.created, [{ price: yearly, offer: discountId }]);
+
+  assert.equal((await owner.close(initialAttempt)).status, 200);
+  assert.deepEqual(owner.cancelled, []);
+  assert.equal((await owner.close(retryAttempt)).status, 200);
+  assert.deepEqual(owner.cancelled, [first.body.transactionId]);
+});
+
+test("retrying a paid checkout waits for the subscription instead of creating another transaction", async () => {
+  const owner = checkoutFixture({ transactionStatus: "paid" });
+  await owner.checkout({});
+  const retry = await owner.checkout({ attemptId: retryAttempt });
+  assert.equal(retry.status, 409);
+  assert.equal(retry.body.error, "checkout_pending");
+  assert.equal(owner.created.length, 1);
+  assert.deepEqual(owner.cancelled, []);
 });

@@ -76,10 +76,18 @@ async function checkout(request: Request, close: boolean) {
       const transaction = await getTransaction(intent.transaction_id, source);
       if (transaction.status === "draft" || transaction.status === "ready") {
         if (!close && !intent.expired) {
-          if (intent.attempt_id !== attemptId || intent.price_id !== priceId) {
+          if (intent.price_id !== priceId) {
             return NextResponse.json({ error: "checkout_pending" }, { status: 409 });
           }
           if ((transaction.discount_id ?? null) === (offer?.id ?? null)) {
+            // Browser navigation can leave Paddle's checkout open without a close event.
+            // Hand this transaction to the new attempt so a stale close cannot cancel it.
+            if (intent.attempt_id !== attemptId) {
+              await connection.execute(
+                "UPDATE spunkram_checkout_intents SET attempt_id=?, expires_at=UTC_TIMESTAMP() + INTERVAL 20 MINUTE WHERE buyer_id=? AND environment=?",
+                [attemptId, ...key],
+              );
+            }
             return NextResponse.json({ transactionId: intent.transaction_id, libraryOfferApplied: !!offer });
           }
         }
