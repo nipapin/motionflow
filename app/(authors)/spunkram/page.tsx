@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { SpunkramLanguageProvider, SpunkramText } from "@/components/spunkram-language";
 import { NavbarWithOffset } from "@/components/Navbar";
 import { Hero } from "@/components/Hero";
@@ -30,7 +31,7 @@ function toProjectApp(product: Product): ProjectApp | null {
   return null;
 }
 
-function toProject(product: Product): Project | null {
+function toProject(product: Product, itemPath: string): Project | null {
   const app = toProjectApp(product);
   if (!app) return null;
 
@@ -42,7 +43,7 @@ function toProject(product: Product): Project | null {
     price: Number.isFinite(priceValue) ? priceValue : 0,
     previewVideo: productCardVideoSrc(product, { allowLegacyFileFallback: false }),
     coverImage: productThumbnailUrl(product) || "/project-cover.png",
-    href: `/spunkram/item/${product.id}`,
+    href: `${itemPath}/${product.id}`,
   };
 }
 
@@ -52,6 +53,10 @@ export default async function HomePage({
   searchParams: Promise<{ code?: string; client?: string; extraCheckout?: string }>;
 }) {
   const { code, client: clientRaw, extraCheckout } = await searchParams;
+  const requestHeaders = await headers();
+  const host = (requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host"))
+    ?.split(",")[0]?.trim().toLowerCase().split(":")[0];
+  const itemPath = host === "spunkram.motionflow.pro" ? "/item" : "/spunkram/item";
   const userPromise = getSessionUser();
   const [items, extraBuyerId, currentPlan] = await Promise.all([
     getSpunkramStorefrontItems(),
@@ -73,9 +78,9 @@ export default async function HomePage({
   }) : null;
 
   const resolveItem = items.find((item) => item.id === SPUNKRAM_RESOLVE_ITEM_ID);
-  const resolveProject = resolveItem ? toProject(resolveItem) : null;
+  const resolveProject = resolveItem ? toProject(resolveItem, itemPath) : null;
   const projects = items
-    .map(toProject)
+    .map((item) => toProject(item, itemPath))
     .filter((item): item is Project => item != null && item.app !== "DaVinci Resolve")
     .sort((a, b) => {
       const priority = (project: Project) => {
