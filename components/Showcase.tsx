@@ -413,7 +413,7 @@ export function Showcase() {
   const { t } = useSpunkramLanguage();
   const [active, setActive] = useState<TabId>("all-in-one");
   const [aiToolsActive, setAiToolsActive] = useState<AiToolsTabId>("auto-subtitles");
-  const howToUseYouTubeId = "vvFz2MIHwH0";
+  const howToUseYouTubeId = "der7N5SHVDQ";
 
   return (
     <section id="features" className="relative py-20">
