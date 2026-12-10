@@ -196,7 +196,9 @@ function buildAdminUsersQuery(opts: AdminUserSearchOptions) {
   const isNumericId = /^\d+$/.test(q) && Number.isFinite(asId) && asId > 0;
   const hasQuery = q.length > 0;
   const isPurchaseCode = /^[a-f0-9]{32}$/i.test(q);
-  const isSubscriptionOrPaymentId = /^(?:sub|txn|admin)_[a-z0-9_]+$/i.test(q);
+  const isSubscriptionOrPaymentId = /^(?:sub|txn|admin)_[a-z0-9_-]+$/i.test(q);
+  const purchaseIdMatch = /^purchase:\s*(\d+)$/i.exec(q);
+  const purchaseId = purchaseIdMatch ? Number(purchaseIdMatch[1]) : 0;
   const searchCodes = isPurchaseCode || isSubscriptionOrPaymentId;
 
   const clauses: string[] = [];
@@ -258,7 +260,8 @@ function buildAdminUsersQuery(opts: AdminUserSearchOptions) {
       searchParts.push(`EXISTS (
         SELECT 1 FROM \`${SOLD_TABLE}\` si
          WHERE si.buyer_id = u.id
-           AND (si.purchase_code = ? OR si.purchase_code LIKE ? ESCAPE '\\\\')
+           AND (si.purchase_code = ? OR si.purchase_code LIKE ? ESCAPE '\\\\'
+             OR si.payment_id = ? OR si.payment_id LIKE ? ESCAPE '\\\\')
       )`);
       searchParts.push(`EXISTS (
         SELECT 1 FROM \`${SUB_TABLE}\` ss
@@ -270,7 +273,13 @@ function buildAdminUsersQuery(opts: AdminUserSearchOptions) {
              OR ss.payment_id LIKE ? ESCAPE '\\\\'
            )
       )`);
-      whereParams.push(q, prefix, q, q, prefix, prefix);
+      whereParams.push(q, prefix, q, likePrefix(`${q}-`), q, q, prefix, prefix);
+    }
+    if (Number.isSafeInteger(purchaseId) && purchaseId > 0) {
+      searchParts.push(`EXISTS (
+        SELECT 1 FROM \`${SOLD_TABLE}\` si WHERE si.id = ? AND si.buyer_id = u.id
+      )`);
+      whereParams.push(purchaseId);
     }
     clauses.push(`(${searchParts.join(" OR ")})`);
   }

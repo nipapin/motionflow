@@ -51,3 +51,18 @@ export const adminUserGrantPurchaseSchema = z
     itemId: z.coerce.number().int().positive(),
   })
   .strict();
+
+const transferPurchaseFields = {
+  // sold_items.buyer_id is a signed INT in the shared database.
+  targetUserId: z.number().int().positive().max(2_147_483_647),
+  purchaseId: z.number().int().positive().safe().nullable(),
+};
+
+export const adminPurchaseTransferSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("preview"), ...transferPurchaseFields }).strict(),
+  z.object({
+    action: z.literal("transfer"),
+    ...transferPurchaseFields,
+    snapshot: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict(),
+]);

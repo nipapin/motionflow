@@ -79,12 +79,14 @@ export function AdminUserDrawer({
   onOpenChange,
   onUserUpdated,
   onUserDeleted,
+  onPurchasesTransferred,
 }: {
   userId: number | null;
   initialTab?: DrawerTab;
   onOpenChange: (open: boolean) => void;
   onUserUpdated: (user: AdminUserDetail) => void;
   onUserDeleted: (id: number) => void;
+  onPurchasesTransferred?: () => void;
 }) {
   const open = userId != null;
   const [payload, setPayload] = useState<Payload | null>(null);
@@ -293,6 +295,7 @@ export function AdminUserDrawer({
                   subscriptions={payload.subscriptions}
                   disabled={saving || deleting}
                   onPendingChange={setEntitlementsPending}
+                  onPurchasesTransferred={onPurchasesTransferred}
                   onChanged={() => {
                     setHistoryRevision((prev) => prev + 1);
                     if (userId != null) void load(userId);

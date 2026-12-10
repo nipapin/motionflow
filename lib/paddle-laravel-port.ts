@@ -331,9 +331,8 @@ interface AddSoldItemResult {
  *   7. Generate an opaque purchase code in the existing 32-character hex format.
  *   8. INSERT INTO `sold_items` + increment `users.balance`.
  *
- * Idempotency: Laravel uses `where($prepare)->exists()` which checks every
- * column. We use `(buyer_id, item_id, payment_id)` which is functionally
- * unique for our writer.
+ * The provider's payment line identifies the sale even after an admin
+ * transfers the purchase to a different buyer.
  */
 export async function addSoldItemFromTransactionLine(params: {
   buyerId: number;
@@ -396,8 +395,8 @@ export async function addSoldItemFromTransactionLine(params: {
     }
     const [dupRows] = await conn.execute<DupRow[]>(
       `SELECT id, purchase_code FROM \`${SOLD_ITEMS_TABLE}\`
-        WHERE buyer_id = ? AND item_id = ? AND payment_id = ? LIMIT 1`,
-      [params.buyerId, params.itemId, params.paymentId],
+        WHERE \`system\` = ? AND item_id = ? AND payment_id = ? ORDER BY id LIMIT 1`,
+      [PAYMENT_SYSTEM, params.itemId, params.paymentId],
     );
     if (dupRows[0]) {
       return {

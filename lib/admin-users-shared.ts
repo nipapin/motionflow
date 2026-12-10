@@ -182,6 +182,14 @@ export type AdminUserDetail = {
   extraGenerations: number;
 };
 
+export type AdminPurchaseTransferPreview = {
+  source: { id: number; name: string; email: string };
+  target: { id: number; name: string; email: string };
+  purchaseCount: number;
+  purchaseId: number | null;
+  snapshot: string;
+};
+
 export type AdminUserPurchaseRow = {
   id: number;
   itemId: number;

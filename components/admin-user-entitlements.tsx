@@ -8,7 +8,8 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
-import { Copy, Loader2, Search, X } from "lucide-react";
+import { ArrowRightLeft, Copy, Loader2, Search, X } from "lucide-react";
+import { AdminPurchaseTransferDialog } from "@/components/admin-purchase-transfer-dialog";
 import type {
   AdminMarketItemHit,
   AdminUserPurchaseRow,
@@ -89,9 +90,10 @@ export const AdminUserEntitlements = forwardRef<
     disabled?: boolean;
     onPendingChange?: (pending: boolean) => void;
     onChanged?: () => void;
+    onPurchasesTransferred?: () => void;
   }
 >(function AdminUserEntitlements(
-  { userId, purchases, subscriptions, disabled, onPendingChange, onChanged },
+  { userId, purchases, subscriptions, disabled, onPendingChange, onChanged, onPurchasesTransferred },
   ref,
 ) {
   const [subKind, setSubKind] = useState<SubKind>("motionflow_creator");
@@ -111,6 +113,7 @@ export const AdminUserEntitlements = forwardRef<
     | null
   >(null);
   const [acting, setActing] = useState(false);
+  const [transfer, setTransfer] = useState<{ purchaseId: number | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -494,11 +497,18 @@ export const AdminUserEntitlements = forwardRef<
       </Table>
 
       <section className="space-y-4">
-        <div>
-          <h3 className="text-sm font-medium">Grant purchase</h3>
-          <p className="text-xs text-muted-foreground">
-            Search marketplace items by id or name. Queued until you save.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-medium">Grant purchase</h3>
+            <p className="text-xs text-muted-foreground">
+              Search marketplace items by id or name. Queued until you save.
+            </p>
+          </div>
+          <Button type="button" variant="outline" size="sm" disabled={disabled || purchases.length === 0}
+            onClick={() => setTransfer({ purchaseId: null })}>
+            <ArrowRightLeft className="size-4" />
+            Transfer purchases
+          </Button>
         </div>
         <div className="relative max-w-xl">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -593,7 +603,7 @@ export const AdminUserEntitlements = forwardRef<
                 <TableRow key={row.id}>
                   <TableCell>
                     <p className="font-medium">{row.itemName ?? `Item #${row.itemId}`}</p>
-                    <p className="text-xs text-muted-foreground">#{row.itemId}</p>
+                    <p className="text-xs text-muted-foreground">Purchase #{row.id} · Item #{row.itemId}</p>
                   </TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">
                     {purchaseCode ? (
@@ -626,7 +636,13 @@ export const AdminUserEntitlements = forwardRef<
                   <TableCell className="text-sm text-muted-foreground">
                     {formatAdminDate(row.createdAt)}
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="space-x-1 whitespace-nowrap text-right">
+                    <Button type="button" variant="ghost" size="icon-sm" disabled={disabled}
+                      title={`Transfer purchase #${row.id}`}
+                      aria-label={`Transfer purchase #${row.id}`}
+                      onClick={() => setTransfer({ purchaseId: row.id })}>
+                      <ArrowRightLeft className="size-4" />
+                    </Button>
                     {active ? (
                       <Button
                         type="button"
@@ -664,6 +680,17 @@ export const AdminUserEntitlements = forwardRef<
         </TableBody>
       </Table>
 
+      {transfer && (
+        <AdminPurchaseTransferDialog
+          userId={userId}
+          initialPurchaseId={transfer.purchaseId}
+          onClose={() => setTransfer(null)}
+          onTransferred={() => {
+            refresh();
+            onPurchasesTransferred?.();
+          }}
+        />
+      )}
       <AlertDialog
         open={pendingRevoke != null}
         onOpenChange={(open) => {

@@ -240,7 +240,7 @@ export function AdminUsersSearch({ initial }: { initial: SearchResponse }) {
               aria-label="Search users"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="Search by id, email, name, purchase code, subscription id…"
+              placeholder="Search by user ID, email, name, purchase:123 or payment ID"
               className="pl-9"
             />
           </div>
@@ -430,6 +430,7 @@ export function AdminUsersSearch({ initial }: { initial: SearchResponse }) {
         }}
         onUserUpdated={onUserUpdated}
         onUserDeleted={onUserDeleted}
+        onPurchasesTransferred={() => setRefresh((current) => current + 1)}
       />
     </div>
   );

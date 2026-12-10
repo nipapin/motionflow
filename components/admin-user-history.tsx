@@ -19,6 +19,7 @@ const fieldLabels: Record<string, string> = {
   created_at: "Registration date", subscription_id: "Subscription ID", last_payment_id: "Last payment ID",
   last_payment_method: "Last payment method", last_payment_four: "Payment card ending",
   referred_by_affiliate_id: "Referring partner", referred_by_campaign: "Referral campaign",
+  purchase_buyer_id: "Purchase owner (account ID)", purchases_transferred: "Purchase IDs transferred",
 };
 
 const sourceLabels: Record<string, string> = {
