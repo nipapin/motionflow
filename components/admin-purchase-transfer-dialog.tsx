@@ -3,14 +3,13 @@
 import { useState, type FormEvent } from "react";
 import { ArrowDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import type { AdminPurchaseTransferPreview } from "@/lib/admin-users-shared";
+import type { AdminPurchaseTransferPreview, AdminUserPurchaseRow } from "@/lib/admin-users-shared";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const errorMessages: Record<string, string> = {
   FORBIDDEN: "You no longer have permission to transfer purchases.",
@@ -29,17 +28,16 @@ function parseId(value: string) {
 
 export function AdminPurchaseTransferDialog({
   userId,
-  initialPurchaseId,
+  purchase,
   onClose,
   onTransferred,
 }: {
   userId: number;
-  initialPurchaseId: number | null;
+  purchase: Pick<AdminUserPurchaseRow, "id" | "itemId" | "itemName"> | null;
   onClose: () => void;
   onTransferred: () => void;
 }) {
-  const [scope, setScope] = useState("single");
-  const [purchaseId, setPurchaseId] = useState(initialPurchaseId?.toString() ?? "");
+  const purchaseId = purchase?.id ?? null;
   const [targetId, setTargetId] = useState("");
   const [preview, setPreview] = useState<AdminPurchaseTransferPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +48,6 @@ export function AdminPurchaseTransferDialog({
     if (busy) return;
     setError(null);
     const targetUserId = parseId(targetId);
-    const selectedPurchaseId = scope === "all" ? null : parseId(purchaseId);
     if (!targetUserId || targetUserId > 2_147_483_647) {
       setError("Enter a valid destination user ID.");
       return;
@@ -59,16 +56,11 @@ export function AdminPurchaseTransferDialog({
       setError(errorMessages.SAME_ACCOUNT);
       return;
     }
-    if (scope === "single" && selectedPurchaseId === null) {
-      setError("Enter a valid purchase ID.");
-      return;
-    }
-
     setBusy(true);
     try {
       const body = preview
-        ? { action: "transfer", targetUserId, purchaseId: selectedPurchaseId, snapshot: preview.snapshot }
-        : { action: "preview", targetUserId, purchaseId: selectedPurchaseId };
+        ? { action: "transfer", targetUserId, purchaseId, snapshot: preview.snapshot }
+        : { action: "preview", targetUserId, purchaseId };
       const response = await fetch(`/api/admin/users/${userId}/purchases/transfer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -107,17 +99,19 @@ export function AdminPurchaseTransferDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy}>
         <form className="space-y-5" onSubmit={(event) => void submit(event)}>
           <DialogHeader>
-            <DialogTitle>Transfer purchases</DialogTitle>
-            <DialogDescription>Move marketplace purchases from account #{userId} to another user.</DialogDescription>
+            <DialogTitle>{purchase ? `Transfer purchase #${purchase.id}` : "Transfer all purchases"}</DialogTitle>
+            <DialogDescription>
+              {purchase
+                ? `${purchase.itemName ?? `Item #${purchase.itemId}`} · Account #${userId}`
+                : `Move all marketplace purchase records from account #${userId}.`}
+            </DialogDescription>
           </DialogHeader>
           {preview ? (
             <div className="space-y-3 rounded-lg border p-4">
-              <p className="text-sm font-medium">
-                {preview.purchaseId === null
-                  ? `All purchases (${preview.purchaseCount})`
-                  : `Purchase #${preview.purchaseId}`}
-              </p>
-              <div className="space-y-2 border-t pt-3 text-sm">
+              {preview.purchaseId === null && (
+                <p className="border-b pb-3 text-sm font-medium">All purchases ({preview.purchaseCount})</p>
+              )}
+              <div className="space-y-2 text-sm">
                 {[preview.source, preview.target].map((account, index) => (
                   <div key={account.id} className="min-w-0">
                     {index === 1 && <ArrowDown className="mb-2 size-4 text-muted-foreground" aria-hidden />}
@@ -129,29 +123,10 @@ export function AdminPurchaseTransferDialog({
               <p className="text-xs text-muted-foreground">Purchase codes and statuses are kept. Access moves when you confirm.</p>
             </div>
           ) : (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="transfer-purchase-target">Destination user ID</Label>
-                <Input id="transfer-purchase-target" value={targetId} inputMode="numeric"
-                  onChange={(event) => setTargetId(event.target.value)} disabled={busy} required />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="transfer-purchase-scope">Purchases to transfer</Label>
-                <Select value={scope} onValueChange={setScope} disabled={busy}>
-                  <SelectTrigger id="transfer-purchase-scope" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="single">One purchase by ID</SelectItem>
-                    <SelectItem value="all">All purchase records</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {scope === "single" && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="transfer-purchase-id">Purchase ID</Label>
-                  <Input id="transfer-purchase-id" value={purchaseId} inputMode="numeric"
-                    onChange={(event) => setPurchaseId(event.target.value)} disabled={busy} required />
-                </div>
-              )}
+            <div className="space-y-1.5">
+              <Label htmlFor="transfer-purchase-target">Destination user ID</Label>
+              <Input id="transfer-purchase-target" value={targetId} inputMode="numeric"
+                onChange={(event) => setTargetId(event.target.value)} disabled={busy} required />
             </div>
           )}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

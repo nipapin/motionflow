@@ -113,7 +113,7 @@ export const AdminUserEntitlements = forwardRef<
     | null
   >(null);
   const [acting, setActing] = useState(false);
-  const [transfer, setTransfer] = useState<{ purchaseId: number | null } | null>(null);
+  const [transfer, setTransfer] = useState<{ purchase: AdminUserPurchaseRow | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -505,9 +505,9 @@ export const AdminUserEntitlements = forwardRef<
             </p>
           </div>
           <Button type="button" variant="outline" size="sm" disabled={disabled || purchases.length === 0}
-            onClick={() => setTransfer({ purchaseId: null })}>
+            onClick={() => setTransfer({ purchase: null })}>
             <ArrowRightLeft className="size-4" />
-            Transfer purchases
+            Transfer all purchases
           </Button>
         </div>
         <div className="relative max-w-xl">
@@ -640,7 +640,7 @@ export const AdminUserEntitlements = forwardRef<
                     <Button type="button" variant="ghost" size="icon-sm" disabled={disabled}
                       title={`Transfer purchase #${row.id}`}
                       aria-label={`Transfer purchase #${row.id}`}
-                      onClick={() => setTransfer({ purchaseId: row.id })}>
+                      onClick={() => setTransfer({ purchase: row })}>
                       <ArrowRightLeft className="size-4" />
                     </Button>
                     {active ? (
@@ -683,7 +683,7 @@ export const AdminUserEntitlements = forwardRef<
       {transfer && (
         <AdminPurchaseTransferDialog
           userId={userId}
-          initialPurchaseId={transfer.purchaseId}
+          purchase={transfer.purchase}
           onClose={() => setTransfer(null)}
           onTransferred={() => {
             refresh();
