@@ -22,7 +22,7 @@ export type CepErrorReportInsert = {
   hostVersion?: string | null;
   os?: string | null;
   locale?: string | null;
-  extra?: Record<string, string | number | boolean | null> | null;
+  extra?: Record<string, string | number | boolean | string[] | null> | null;
   occurredAt: string;
 };
 

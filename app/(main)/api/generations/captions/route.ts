@@ -1,3 +1,4 @@
+import { NO_SPEECH_CODE, NO_SPEECH_MESSAGE } from "@/lib/caption-errors";
 import { limitAiGeneration } from "@/lib/ai-generation-rate-limit";
 import { randomUUID } from "node:crypto";
 import { aiAccountForUser } from "@/lib/ai-usage-shared";
@@ -566,8 +567,10 @@ export async function POST(req: NextRequest) {
       }
 
       if (!hasTranscription(scribe)) {
-        console.error("[captions generation] empty transcription output");
-        return NextResponse.json({ error: GENERIC_ERROR }, { status: 502 });
+        return NextResponse.json(
+          { error: NO_SPEECH_MESSAGE, code: NO_SPEECH_CODE },
+          { status: 422 },
+        );
       }
 
       req.signal?.throwIfAborted();

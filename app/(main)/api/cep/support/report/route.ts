@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveCepBearerUser } from "@/lib/cep-auth";
-import { getCepClientConfig } from "@/lib/cep-client-registry";
+import { formatAuthorSubscriptionLabel } from "@/lib/author-subscription-label";
+import { NO_SPEECH_CODE, NO_SPEECH_MESSAGE } from "@/lib/caption-errors";
+import { resolveCepBearerUser, type CepBearerUser } from "@/lib/cep-auth";
+import { getCepClientConfig, type CepClientConfig } from "@/lib/cep-client-registry";
+import { getActiveAuthorSubscriptionRow } from "@/lib/cep-entitlements";
 import { insertCepErrorReport } from "@/lib/cep-error-reports";
+import { getPurchasesForUser } from "@/lib/purchases";
+import { resolveSpunkramSubscriptionTierId } from "@/lib/spunkram-paddle-config";
+import { getActiveSubscriptionForUser } from "@/lib/subscriptions";
 import { sendTelegramSupportReport } from "@/lib/telegram";
 
 export const runtime = "nodejs";
@@ -15,7 +21,10 @@ const MAX_VERSION = 64;
 const MAX_HOST_FIELD = 64;
 const MAX_EXTRA_KEYS = 20;
 const MAX_EXTRA_VALUE = 500;
+const TELEGRAM_TEXT_LIMIT = 4096;
 const STACK_TG_LIMIT = 1500;
+const PACKS_TG_LIMIT = 550;
+const NON_PURCHASE_SYSTEMS = new Set(["admin", "campaign", "gift", "paddle_sandbox"]);
 const RATE_WINDOW_MS = 60_000;
 /** Allow a few identical reports per minute (manual retries / CEP double-fire). */
 const RATE_MAX = 3;
@@ -48,6 +57,11 @@ type ReportBody = {
   client: string;
   occurred_at: string;
   extra?: Record<string, string | number | boolean | null>;
+};
+
+type ReportAccount = {
+  subscription?: string;
+  purchased_packs?: string[];
 };
 
 type RateEntry = { count: number; resetAt: number };
@@ -122,7 +136,7 @@ function parseExtra(
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (n >= MAX_EXTRA_KEYS) break;
     const safeKey = clip(key, 64);
-    if (!safeKey) continue;
+    if (!safeKey || safeKey === "subscription" || safeKey === "purchased_packs") continue;
     if (
       value === null ||
       typeof value === "boolean" ||
@@ -185,9 +199,94 @@ function parseBody(raw: unknown): ReportBody | null {
   };
 }
 
+async function getSubscriptionLabel(userId: number, cfg: CepClientConfig) {
+  if (cfg.platformSubscription) {
+    const subscription = await getActiveSubscriptionForUser(userId);
+    if (!subscription) return undefined;
+    const plan = subscription.tier === "creator_ai" ? "Creator + AI" : "Creator";
+    return subscription.cancelled ? `${plan} (cancelled, access active)` : plan;
+  }
+  const subscription = await getActiveAuthorSubscriptionRow(userId, cfg.authorId);
+  if (!subscription) return undefined;
+  const plan = formatAuthorSubscriptionLabel({
+    authorId: cfg.authorId,
+    active: true,
+    plan: subscription.plan,
+    productName: subscription.paddle_product_name,
+    priceId: subscription.paddle_price_id,
+    tierId: resolveSpunkramSubscriptionTierId({
+      priceId: subscription.paddle_price_id,
+      plan: subscription.plan,
+      productName: subscription.paddle_product_name,
+    }),
+  });
+  if (!plan) return undefined;
+  const cancelled = subscription.status === -1 || subscription.scheduled_change_action === "cancel";
+  return cancelled ? `${plan} (cancelled, access active)` : plan;
+}
+
+async function getPurchasedPackNames(userId: number, authorId: number) {
+  const purchases = await getPurchasesForUser(userId);
+  const names = new Set<string>();
+  for (const { product, system } of purchases) {
+    if (NON_PURCHASE_SYSTEMS.has(system) || product?.author_id !== authorId) continue;
+    const name = product.name.trim();
+    if (name) names.add(name);
+  }
+  return names.size > 0 ? [...names] : undefined;
+}
+
+async function getReportAccount(user: CepBearerUser): Promise<ReportAccount> {
+  const cfg = getCepClientConfig(user.client);
+  if (!cfg) return {};
+  const [subscription, purchasedPacks] = await Promise.allSettled([
+    getSubscriptionLabel(user.id, cfg),
+    getPurchasedPackNames(user.id, cfg.authorId),
+  ]);
+  const account: ReportAccount = {};
+  if (subscription.status === "rejected") {
+    console.warn("[cep/support/report] subscription lookup failed:", subscription.reason);
+  } else if (subscription.value) {
+    account.subscription = subscription.value;
+  }
+  if (purchasedPacks.status === "rejected") {
+    console.warn("[cep/support/report] purchase lookup failed:", purchasedPacks.reason);
+  } else if (purchasedPacks.value) {
+    account.purchased_packs = purchasedPacks.value;
+  }
+  return account;
+}
+
+function truncate(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
+function formatPurchasedPacks(names: string[]): string {
+  const list = names.join(", ");
+  if (list.length <= PACKS_TG_LIMIT) return list;
+  let visible = "";
+  for (let i = 0; i < names.length; i++) {
+    const next = visible ? `${visible}, ${names[i]}` : names[i];
+    const suffix = ` (+${names.length - i} more)`;
+    if (next.length + suffix.length > PACKS_TG_LIMIT) {
+      if (visible) return visible + suffix;
+      const remaining = names.length > 1 ? ` (+${names.length - 1} more)` : "";
+      return truncate(next, PACKS_TG_LIMIT - remaining.length) + remaining;
+    }
+    visible = next;
+  }
+  return visible;
+}
+
+function telegramTextLength(html: string): number {
+  return html.replace(/<[^>]*>/g, "").replace(/&(?:amp|lt|gt);/g, "x").length;
+}
+
 function formatTelegramMessage(
   report: ReportBody,
-  user?: { id: number; email: string } | null,
+  user: CepBearerUser | null,
+  account: ReportAccount,
 ): string {
   const hostLabel = report.host.appName
     ? `${report.host.appName} (${report.host.appId}) ${report.host.appVersion}`
@@ -198,8 +297,8 @@ function formatTelegramMessage(
     `extension: <b>${escapeHtml(report.extension_name || report.client)}</b>`,
     `severity: <code>error</code>`,
     `action: <code>${escapeHtml(report.action)}</code>`,
-    `error: ${escapeHtml(report.error)}`,
   ];
+  const errorIndex = lines.length;
   if (report.error_code) {
     lines.push(`code: <code>${escapeHtml(report.error_code)}</code>`);
   }
@@ -213,21 +312,35 @@ function formatTelegramMessage(
   }
   if (user) {
     lines.push(
-      `user: ${escapeHtml(user.email)} (<code>user_${user.id}</code>)`,
+      `user: ${escapeHtml(truncate(user.email, 255))} (<code>user_${user.id}</code>)`,
     );
+  }
+  if (account.subscription) {
+    lines.push(`subscription: <code>${escapeHtml(truncate(account.subscription, 200))}</code>`);
+  }
+  if (account.purchased_packs) {
+    lines.push(`purchased packs: ${escapeHtml(formatPurchasedPacks(account.purchased_packs))}`);
   }
   lines.push(`time: <code>${escapeHtml(report.occurred_at)}</code>`);
 
+  const errorPrefix = "error: ";
+  let remaining = TELEGRAM_TEXT_LIMIT - telegramTextLength(lines.join("\n")) - errorPrefix.length - 1;
+  const error = truncate(report.error, remaining);
+  lines.splice(errorIndex, 0, errorPrefix + escapeHtml(error));
+  remaining -= error.length;
   if (report.extra) {
     for (const [k, v] of Object.entries(report.extra)) {
-      lines.push(
-        `${escapeHtml(k)}: <code>${escapeHtml(String(v))}</code>`,
-      );
+      const line = `${escapeHtml(k)}: <code>${escapeHtml(String(v))}</code>`;
+      const length = telegramTextLength(line) + 1;
+      if (length > remaining) break;
+      lines.push(line);
+      remaining -= length;
     }
   }
 
-  if (report.stack) {
-    const stack = report.stack.slice(0, STACK_TG_LIMIT);
+  const stackLimit = Math.min(STACK_TG_LIMIT, remaining - "\nstack:\n".length);
+  if (report.stack && stackLimit > 0) {
+    const stack = truncate(report.stack, stackLimit);
     lines.push(`stack:\n<pre>${escapeHtml(stack)}</pre>`);
   }
 
@@ -266,9 +379,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Older panels discard the API code but keep the exact guidance string.
+    const expectedNoSpeech = report.action === "captions.transcribe" &&
+      (report.error_code === NO_SPEECH_CODE || (!report.error_code && report.error === NO_SPEECH_MESSAGE));
+    const expectedCancellation = (report.action === "pack.download" || report.action === "pack.install") &&
+      (["ABORTED", "ABORT_ERR", "CANCELLED"].some(code =>
+        report.error_code === code || report.extra?.error_code === code || report.extra?.code === code) ||
+        /^(?:Download|Installation) cancell?ed\.?$/i.test(report.error));
+    if (expectedNoSpeech || expectedCancellation) {
+      return NextResponse.json(
+        { ok: true, delivered: false, persisted: false, reason: "expected_outcome" },
+        { status: 202, headers: CORS_HEADERS },
+      );
+    }
+
     const user = await resolveCepBearerUser(
       req.headers.get("authorization"),
     ).catch(() => null);
+
+    const account = user && user.client === report.client && report.severity === "error"
+      ? await getReportAccount(user)
+      : {};
 
     let persisted = false;
     if (user) {
@@ -288,7 +419,7 @@ export async function POST(req: NextRequest) {
           hostVersion: report.host.appVersion,
           os: report.os,
           locale: report.locale ?? null,
-          extra: report.extra ?? null,
+          extra: { ...report.extra, ...account },
           occurredAt: report.occurred_at,
         });
         persisted = true;
@@ -319,10 +450,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const text = formatTelegramMessage(
-      report,
-      user ? { id: user.id, email: user.email } : null,
-    );
+    const text = formatTelegramMessage(report, user, account);
 
     let telegram = false;
     let telegram_error: string | undefined;
