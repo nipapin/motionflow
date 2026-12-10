@@ -5,6 +5,7 @@ const billableMetrics = ["image_output_count", "generic_output_count"] as const;
 // Nano-USD per billable unit. Laravel keeps its rate table for historical rows without a stored estimate.
 const ratesByModel: Record<string, Record<string, number>> = {
   "google/gemini-3.5-flash": { input_tokens: 1500, output_tokens: 9000 },
+  "google/gemini-3-pro": { input_tokens: 2000, output_tokens: 12000 },
   "google/gemini-3.8-flash-tts": { input_tokens: 500, output_tokens: 9000 },
   "bytedance/seedream-5-lite": { image_output_count: 35000000 },
   "elevenlabs/scribe-v2": { generic_output_count: 3667000 },

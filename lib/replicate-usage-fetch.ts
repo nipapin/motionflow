@@ -6,7 +6,7 @@ import { getReplicateApiToken } from "@/lib/replicate-auth";
 import { queuedReplicateFetch } from "@/lib/replicate-request-queue";
 
 const tokenBilledModels = new Set([
-  "google/gemini-3.5-flash", "google/gemini-3-flash", "google/gemini-3.8-flash-tts", "anthropic/claude-4.5-haiku",
+  "google/gemini-3.5-flash", "google/gemini-3-flash", "google/gemini-3-pro", "google/gemini-3.8-flash-tts", "anthropic/claude-4.5-haiku",
 ]);
 
 /** Attribute provider prediction IDs at creation, including each step of chained models. */

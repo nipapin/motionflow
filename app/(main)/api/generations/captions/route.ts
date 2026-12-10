@@ -43,7 +43,7 @@ const CAPTIONS_MODEL =
   "elevenlabs/scribe-v2:5cd433d181bb49b09d24d61c770861b169253acf02e58865a39200c81e727676" as const;
 
 /** Used for caption translation and JumpCut phrase analysis. */
-const GEMINI_MODEL = "google/gemini-3.5-flash" as const;
+const GEMINI_MODEL = "google/gemini-3-pro" as const;
 
 const MP3_CONTENT_TYPES = new Set(["audio/mpeg", "audio/mp3"]);
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -348,7 +348,7 @@ async function translateChunks(
     const prompt = `Caption segments (one per line, "index: text"):\n\n${numbered}`;
     const output = await replicate.run(GEMINI_MODEL, {
       signal: batchSignal,
-      input: { system_instruction: system_prompt, prompt, max_output_tokens: MAX_TRANSLATION_OUTPUT_TOKENS },
+      input: { system_instruction: system_prompt, prompt, max_output_tokens: MAX_TRANSLATION_OUTPUT_TOKENS, thinking_level: "low" },
     });
     return parseTranslatedChunks(batch, output, highlights);
   };
@@ -633,7 +633,7 @@ export async function POST(req: NextRequest) {
         try {
           zoomPhrases = await analyzeZoomPhrases(scribe.words || [], zoomFrequency as ZoomFrequency, async (system_prompt, prompt) => {
             const output = await replicate.run(GEMINI_MODEL, {
-              input: { system_instruction: system_prompt, prompt, max_output_tokens: 4096 },
+              input: { system_instruction: system_prompt, prompt, max_output_tokens: 4096, thinking_level: "low" },
             });
             return typeof output === "string" ? output : Array.isArray(output) ? output.map(String).join("") : String(output ?? "");
           });
