@@ -209,12 +209,13 @@ test("annotated selection requires the complete source text and resolves repeate
   assert.deepEqual([...analysis.parseHighlightText('same **same**', repeated)], [1]);
 });
 
-function transcriptionRoute({ left = 3, highlights = true, valid = true, translateTo, abortAfterScribe = false } = {}) {
+function transcriptionRoute({ left = 3, highlights = true, valid = true, translateTo, abortAfterScribe = false, silent = false } = {}) {
   const models = [], charges = [];
   const controller = new AbortController();
   const words = [{ text: "same", start: .2, end: .4, type: "word", speaker_id: "a" },
     { text: " ", start: .4, end: .4, type: "spacing" }, { text: "same.", start: .5, end: .8, type: "word" }];
   const mod = load("../app/(main)/api/generations/captions/route.ts", {
+    "@/lib/caption-errors": load("../lib/caption-errors.ts"),
     "@/lib/ai-generation-rate-limit": { limitAiGeneration: async () => null },
     "@/lib/user-activity": { withGenerationActivity: async (_user, _tool, operation) => operation() },
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
@@ -222,6 +223,7 @@ function transcriptionRoute({ left = 3, highlights = true, valid = true, transla
       models.push(model.split(":")[0]);
       if (model.startsWith("elevenlabs/")) {
         if (abortAfterScribe) controller.abort();
+        if (silent) return { text: "", words: [], duration_seconds: 10 };
         return { text: "same same.", words, duration_seconds: 10 };
       }
       if (!valid) return 'bad';
@@ -248,6 +250,14 @@ function transcriptionRoute({ left = 3, highlights = true, valid = true, transla
   return { call: () => mod.POST({ formData: async () => form, signal: controller.signal }), words,
     metrics: () => ({ models, charges }) };
 }
+
+test("audio without speech returns NO_SPEECH without charging or starting highlights", async () => {
+  const r = transcriptionRoute({ silent: true });
+  const response = await r.call();
+  assert.equal(response.status, 422);
+  assert.equal(response.body.code, "NO_SPEECH");
+  assert.deepEqual(r.metrics(), { models: ["elevenlabs/scribe-v2"], charges: [] });
+});
 
 test("audio operation performs Scribe then one GPT-5 nano and returns original timestamped words plus highlight", async () => {
   const r = transcriptionRoute(); const response = await r.call();
