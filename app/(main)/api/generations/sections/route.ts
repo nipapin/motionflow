@@ -19,8 +19,8 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-/** @see https://replicate.com/google/gemini-3.5-flash */
-const SECTIONS_MODEL = "google/gemini-3.5-flash" as const;
+/** @see https://replicate.com/google/gemini-3-pro */
+const SECTIONS_MODEL = "google/gemini-3-pro" as const;
 
 const MAX_CHUNKS = 500;
 /** Cap on transcript size fed to the model (cost / abuse bound after auth). */
@@ -35,9 +35,10 @@ type Section = { topic: string; time: number };
 function mapReplicateError(error: unknown): { status: number; message: string } {
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const statusMatch = raw.match(/status\s+(\d{3})/i);
-  const status = statusMatch ? Number(statusMatch[1]) : 500;
+  const responseStatus = (error as { response?: { status?: number } } | undefined)?.response?.status;
+  const status = responseStatus ?? (statusMatch ? Number(statusMatch[1]) : 500);
 
-  if (status === 401 || status === 403) {
+  if (status === 401 || status === 403 || status === 410) {
     return {
       status: 503,
       message:

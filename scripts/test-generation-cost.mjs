@@ -43,8 +43,9 @@ test("audio is billed per started five minutes, including fractional seconds", (
   for (const seconds of [0, -1, Number.NaN, Infinity]) assert.equal(metering.durationGenerationsCost(seconds), 1);
 });
 
-function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false, cepClient } = {}) {
+function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false, cepClient, providerError } = {}) {
   let modelCalls = 0;
+  const models = [];
   const usageRuns = [];
   const charges = [];
   const status = { total_generations_left: left };
@@ -57,6 +58,8 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     replicate: { default: class { async run(model, { input } = {}) {
       modelCalls++;
+      models.push(model);
+      if (providerError) throw providerError;
       if (model.startsWith("elevenlabs/")) return {
         text: "Hello", duration_seconds: modelSeconds,
         words: [{ text: "Hello", start: 0, end: modelSeconds, type: "word" }],
@@ -108,9 +111,26 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
       json: async () => ({ chunks: [{ text: "Hello", timestamp: [0, seconds] }], durationSeconds: seconds, ...body }),
       signal: new AbortController().signal,
     }),
-    charges, usageRuns, modelCalls: () => modelCalls,
+    charges, usageRuns, models, modelCalls: () => modelCalls,
   };
 }
+
+test("Chapters uses Gemini 3 Pro for generation and editing", async () => {
+  const r = route("chapters");
+  assert.equal((await r.call()).status, 200);
+  assert.deepEqual(r.models, ["google/gemini-3-pro", "google/gemini-3-pro"]);
+  assert.equal(r.charges.length, 1);
+});
+
+test("a retired Chapters provider model returns unavailable without retrying or charging", async () => {
+  const providerError = Object.assign(new Error("Model unavailable"), { response: { status: 410 } });
+  const r = route("chapters", { providerError });
+  const response = await r.call();
+  assert.equal(response.status, 503);
+  assert.equal(response.body.code, "CHAPTERS_REPLICATE_FAILED");
+  assert.equal(r.modelCalls(), 1);
+  assert.deepEqual(r.charges, []);
+});
 
 for (const tool of ["captions", "chapters"]) {
   test(`${tool} preflight rejects a one-credit balance for audio over five minutes`, async () => {
