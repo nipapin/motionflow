@@ -43,9 +43,10 @@ test("audio is billed per started five minutes, including fractional seconds", (
   for (const seconds of [0, -1, Number.NaN, Infinity]) assert.equal(metering.durationGenerationsCost(seconds), 1);
 });
 
-function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false, cepClient, providerError } = {}) {
+function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlights = false, receipt = false, cepClient, providerError, outputForCall } = {}) {
   let modelCalls = 0;
   const models = [];
+  const modelInputs = [];
   const usageRuns = [];
   const charges = [];
   const status = { total_generations_left: left };
@@ -59,11 +60,14 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
     replicate: { default: class { async run(model, { input } = {}) {
       modelCalls++;
       models.push(model);
+      modelInputs.push(input);
       if (providerError) throw providerError;
       if (model.startsWith("elevenlabs/")) return {
         text: "Hello", duration_seconds: modelSeconds,
         words: [{ text: "Hello", start: 0, end: modelSeconds, type: "word" }],
       };
+      const override = outputForCall?.(input, modelCalls);
+      if (override !== undefined) return override;
       const systemPrompt = input?.system_instruction ?? input?.system_prompt;
       if (systemPrompt?.includes("EDITOR TASK AND OUTPUT CONTRACT")) {
         const { candidates } = JSON.parse(input.prompt);
@@ -111,7 +115,7 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
       json: async () => ({ chunks: [{ text: "Hello", timestamp: [0, seconds] }], durationSeconds: seconds, ...body }),
       signal: new AbortController().signal,
     }),
-    charges, usageRuns, models, modelCalls: () => modelCalls,
+    charges, usageRuns, models, modelInputs, modelCalls: () => modelCalls,
   };
 }
 
@@ -120,6 +124,40 @@ test("Chapters uses Gemini 3 Pro for generation and editing", async () => {
   assert.equal((await r.call()).status, 200);
   assert.deepEqual(r.models, ["google/gemini-3-pro", "google/gemini-3-pro"]);
   assert.equal(r.charges.length, 1);
+});
+
+test("regenerating Viral titles retries invalid Gemini output at each stage and charges once", async () => {
+  const r = route("chapters", {
+    outputForCall: (_input, call) => ({
+      1: ['{"titles":["A title'],
+      3: ["Here are the titles I would choose."],
+    })[call],
+  });
+  const response = await r.call({ target: "titles" });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(Array.from(response.body.titles), ["One", "Two", "Three"]);
+  assert.deepEqual(r.models, Array(4).fill("google/gemini-3-pro"));
+  const [draft, draftRetry, editor, editorRetry] = r.modelInputs;
+  assert.equal(JSON.parse(draft.system_instruction.match(/JSON syntax example[^\n]*: (\{[^\n]+\})/)[1]).titles.length, 9);
+  assert.equal(draftRetry.prompt, draft.prompt);
+  assert.equal(editorRetry.prompt, editor.prompt);
+  for (const [index, input] of r.modelInputs.entries()) {
+    assert.equal(input.thinking_level, "low");
+    assert.equal(input.max_output_tokens, 8192);
+    assert.equal(input.system_instruction.includes("previous response failed JSON validation"), index % 2 === 1);
+  }
+  assert.deepEqual(r.charges, [{ tool: "chapters", cost: 1 }]);
+});
+
+test("regenerating Viral titles with two invalid editor responses fails without charging", async () => {
+  const r = route("chapters", { outputForCall: (_input, call) => call > 1 ? ['{"final_titles":[]}'] : undefined });
+  const response = await r.call({ target: "titles" });
+
+  assert.equal(response.status, 502);
+  assert.equal(response.body.code, "CHAPTERS_EDITOR_PARSE_FAILED");
+  assert.equal(r.modelCalls(), 3);
+  assert.deepEqual(r.charges, []);
 });
 
 test("a retired Chapters provider model returns unavailable without retrying or charging", async () => {

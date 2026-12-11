@@ -45,12 +45,34 @@ const MAX_CHUNKS = 500;
 /** Cap on transcript size fed to the model (cost / abuse bound after auth). */
 const MAX_TRANSCRIPT_CHARS = 40_000;
 const TITLE_COUNT = 3;
+const TITLE_JSON_OUTPUT_TOKENS = 8192;
 const MIN_TAGS = 8;
 const MAX_TAGS = 15;
 
 /** Packaging style. Omitted requests use viral. */
 type ChapterStyle = "balanced" | "viral" | "professional" | "search";
 const CHAPTER_STYLES: ChapterStyle[] = ["balanced", "viral", "professional", "search"];
+
+function titleJsonInput(
+    input: { prompt: string; system_instruction: string; max_output_tokens: number },
+    retry: boolean,
+) {
+    // Replicate's Gemini 3 Pro schema exposes thinking_level but no JSON mode.
+    const instructions = [
+        input.system_instruction,
+        "Return a single complete JSON object. Start with { and finish with }.",
+        "Use double quotes for keys and strings, escape quotes inside strings, and omit surrounding prose and code fences.",
+    ];
+    if (retry) {
+        instructions.push("The previous response failed JSON validation. Regenerate the full result from the supplied data and include every required field before closing the JSON object.");
+    }
+    return {
+        ...input,
+        system_instruction: instructions.join("\n\n"),
+        max_output_tokens: TITLE_JSON_OUTPUT_TOKENS,
+        thinking_level: "low",
+    };
+}
 
 const TRANSCRIPT_ANALYSIS = [
     "Before generating metadata, internally identify these from the transcript only.",
@@ -324,10 +346,16 @@ function systemPromptFor(target: Target, languageName?: string, style: ChapterSt
     if (wantDescription) shapeParts.push('"description": string');
     if (wantTags) shapeParts.push('"tags": string[]');
 
+    const titleCount = viralTitles ? VIRAL_CANDIDATE_COUNT : TITLE_COUNT;
+    const outputShape = target === "titles"
+        ? `JSON syntax example (replace every placeholder with a real title): ${JSON.stringify({
+            titles: Array.from({ length: titleCount }, (_, index) => `Title ${index + 1}`),
+        })}`
+        : `Shape: {${shapeParts.join(", ")}}.`;
     const lines = [
         "You analyze video transcripts to produce YouTube metadata.",
         "Respond with ONLY a single JSON object, no prose, no markdown code fences.",
-        `Shape: {${shapeParts.join(", ")}}.`,
+        outputShape,
         "Do not include the internal analysis, drafts, or explanations in the JSON.",
         "",
     ];
@@ -361,7 +389,7 @@ function systemPromptFor(target: Target, languageName?: string, style: ChapterSt
 
     if (wantTitles) {
         lines.push(
-            `"titles": exactly ${viralTitles ? VIRAL_CANDIDATE_COUNT : TITLE_COUNT} YouTube title strings.`,
+            `"titles": exactly ${titleCount} YouTube title strings.`,
             viralTitles ? viralTitleGenerationBrief() : brief.titles,
             "",
         );
@@ -604,18 +632,20 @@ export async function POST(req: NextRequest) {
           const wantDescription = target === "all" || target === "description";
           const wantTags = target === "all" || target === "tags";
           const useViralEditor = style === "viral" && wantTitles;
+          const regeneratingTitles = target === "titles";
           const maxOutputTokens = useViralEditor ? 4096 : target === "all" || target === "chapters" ? 3072 : 1024;
+          const draftInput = {
+              prompt,
+              system_instruction: systemPromptFor(target, languageName, style),
+              max_output_tokens: maxOutputTokens,
+          };
 
-          const runOnce = async (): Promise<ChaptersResponse> => {
+          const runOnce = async (retry: boolean): Promise<ChaptersResponse> => {
               let output: unknown;
               try {
                   output = await replicate.run(CHAPTERS_MODEL, {
                       signal: req.signal,
-                      input: {
-                          prompt,
-                          system_instruction: systemPromptFor(target, languageName, style),
-                          max_output_tokens: maxOutputTokens,
-                      },
+                      input: regeneratingTitles ? titleJsonInput(draftInput, retry) : draftInput,
                   });
               } catch (err) {
                   console.error("[chapters generation] replicate error:", err);
@@ -669,11 +699,11 @@ export async function POST(req: NextRequest) {
           let lastErr: (Error & { status?: number; code?: string }) | null = null;
           for (let attempt = 0; attempt < 2; attempt++) {
               try {
-                  result = await runOnce();
+                  result = await runOnce(attempt > 0);
                   break;
               } catch (err) {
                   lastErr = err as Error & { status?: number; code?: string };
-                  if (lastErr.code === "CHAPTERS_REPLICATE_FAILED") break;
+                  if (lastErr.code === "CHAPTERS_REPLICATE_FAILED" || req.signal.aborted) break;
                   console.warn(
                       `[chapters generation] attempt ${attempt + 1} failed:`,
                       lastErr.message,
@@ -696,44 +726,52 @@ export async function POST(req: NextRequest) {
               );
           }
 
-          // Edit only after successful generation, so a failed editor never
-          // repeats the whole pipeline or returns the internal nine-title pool.
-          // Both provider calls use the same authenticated client's token and
-          // usage tracker; the user is charged once after the final result.
+          // Reuse the validated draft when the editor needs another attempt.
           if (useViralEditor) {
               const candidates = result.titles!;
-              let editorOutput: unknown;
-              try {
-                  editorOutput = await replicate.run(CHAPTERS_MODEL, {
-                      signal: req.signal,
-                      input: {
-                          prompt: viralTitleEditorInput(
-                              chunks.map((chunk) => chunk.text.trim()).join("\n"),
-                              candidates,
-                              languageName,
-                          ),
-                          system_instruction: viralTitleEditorSystemPrompt(languageName),
-                          max_output_tokens: 4096,
-                      },
-                  });
-              } catch (err) {
-                  console.error("[chapters generation] Viral editor provider error:", err);
-                  const mapped = mapReplicateError(err);
-                  return NextResponse.json(
-                      { error: mapped.message, code: "CHAPTERS_EDITOR_FAILED" },
-                      { status: mapped.status },
-                  );
-              }
-              try {
-                  const editorText = Array.isArray(editorOutput)
-                      ? editorOutput.join("") : String(editorOutput ?? "");
-                  result.titles = parseViralEditedTitles(extractJsonObject(editorText), candidates);
-              } catch (err) {
-                  console.error("[chapters generation] Invalid Viral editor response:", err);
-                  return NextResponse.json(
-                      { error: GENERIC_ERROR, code: "CHAPTERS_EDITOR_PARSE_FAILED" },
-                      { status: 502 },
-                  );
+              const editorSystemPrompt = viralTitleEditorSystemPrompt(languageName);
+              const editorInput = {
+                  prompt: viralTitleEditorInput(
+                      chunks.map((chunk) => chunk.text.trim()).join("\n"),
+                      candidates,
+                      languageName,
+                  ),
+                  system_instruction: regeneratingTitles
+                      ? editorSystemPrompt + "\n\n" +
+                        'Check every final title against its source before returning JSON. An action of "keep" requires a verbatim copy, including capitalization and punctuation. Mark any changed source title as "rewrite".'
+                      : editorSystemPrompt,
+                  max_output_tokens: 4096,
+              };
+              const editorAttempts = regeneratingTitles ? 2 : 1;
+              for (let attempt = 0; attempt < editorAttempts; attempt++) {
+                  let editorOutput: unknown;
+                  try {
+                      editorOutput = await replicate.run(CHAPTERS_MODEL, {
+                          signal: req.signal,
+                          input: regeneratingTitles ? titleJsonInput(editorInput, attempt > 0) : editorInput,
+                      });
+                  } catch (err) {
+                      console.error("[chapters generation] Viral editor provider error:", err);
+                      const mapped = mapReplicateError(err);
+                      return NextResponse.json(
+                          { error: mapped.message, code: "CHAPTERS_EDITOR_FAILED" },
+                          { status: mapped.status },
+                      );
+                  }
+                  try {
+                      const editorText = Array.isArray(editorOutput)
+                          ? editorOutput.join("") : String(editorOutput ?? "");
+                      result.titles = parseViralEditedTitles(extractJsonObject(editorText), candidates);
+                      break;
+                  } catch (err) {
+                      console.error("[chapters generation] Invalid Viral editor response:", err);
+                      if (attempt + 1 === editorAttempts || req.signal.aborted) {
+                          return NextResponse.json(
+                              { error: GENERIC_ERROR, code: "CHAPTERS_EDITOR_PARSE_FAILED" },
+                              { status: 502 },
+                          );
+                      }
+                  }
               }
           }
 
