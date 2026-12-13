@@ -20,27 +20,39 @@ async function handle(req: NextRequest) {
   const user = params.get("user_id"), device = params.get("device_id");
   if (!user || !device || user.length > 128 || device.length > 64) return json({ error: "INVALID_INPUT" }, 400);
   let host: "any" | "PPRO" | "AEFT" | undefined;
+  let cancel: string | undefined;
+  let captions = false;
   if (req.method === "POST") {
     const protocol = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.nextUrl.protocol.slice(0, -1);
     const origin = protocol + "://" + (req.headers.get("host") || req.nextUrl.host);
     if (!["http", "https"].includes(protocol) || req.headers.get("origin") !== origin) return json({ error: "INVALID_ORIGIN" }, 403);
     const body = await req.json().catch(() => null);
-    if (!validHost(body?.host)) return json({ error: "INVALID_HOST" }, 400);
-    host = body.host;
+    if (typeof body?.cancel === "string" && /^[a-f0-9-]{36}$/.test(body.cancel)) {
+      cancel = body.cancel;
+    } else {
+      if (!validHost(body?.host) || body.cancel !== undefined ||
+          (body.captions !== undefined && (body.captions !== true || body.host !== "PPRO"))) {
+        return json({ error: "INVALID_HOST" }, 400);
+      }
+      host = body.host;
+      captions = body.captions === true;
+    }
   }
   try {
     let result;
+    const options = { operatorId: admin.id, ...(captions ? { captions: true as const } : {}) };
     if (authorId === ODIN_PACKAGES_AUTHOR_ID) {
       // Only the signed server integration can read or queue requests for Odin.
       result = await odinManagementRequest(new URLSearchParams({ user_id: user, device_id: device }),
-        host ? { host, operatorId: admin.id } : undefined, "cep-stats");
+        cancel ? { cancel, operatorId: admin.id } : host ? { host, ...options } : undefined, "cep-stats");
     } else {
       const client = getCepClientByAuthorId(authorId)?.client;
       const id = Number(user), deviceId = parseDeviceId(device);
       if (!client || !deviceId || !Number.isSafeInteger(deviceId) || !Number.isSafeInteger(id) || id < 1) {
         return json({ error: "INVALID_INPUT" }, 400);
       }
-      result = await deviceStats({ id, client, deviceId }, host ? { issue: host, operatorId: admin.id } : undefined);
+      result = await deviceStats({ id, client, deviceId },
+        cancel ? { cancel } : host ? { issue: host, ...options } : undefined);
     }
     if (!result) return json({ error: "NOT_FOUND" }, 404);
     if (![200, 409, 429].includes(result.status) || !result.state) return json({ error: "UNAVAILABLE" }, 503);

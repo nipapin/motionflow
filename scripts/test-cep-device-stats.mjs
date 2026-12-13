@@ -41,6 +41,35 @@ test("fixed schema strips extra fields, rejects free text, oversized and invalid
   assert.equal(await read("{"), null);
 });
 
+test("only fixed, filtered caption files survive a device ticket", async () => {
+  const state = stats.current(null, 0);
+  assert.equal(stats.update(state, issue, 1), 200);
+  const logs = {
+    "captions-layer.log": "layer=native\nsource=selected\npanel-target=same\nclip=inside\ntrack=enabled\noverlap=another-native\nscale=positive\ngroup-font=on\nclock=aligned\npacket=readable\neditor=readable\nlookup=same\nactive-cue=different",
+    "captions-host.log": "1797200000000 createCaptionsFromFile ok 341ms",
+    "captions-placement.log": "1ms read_input\n8ms insert_native_caption\n23ms publish_caption_lookup\n29ms complete",
+    "metal-status.log": "GPU filter registered\nSoftware fallback: No CEP lookup packet; retaining software rendering\nGPU instance ready",
+  };
+  const report = { schema: 1, trigger: "request", requestId: state.pending.id, metrics, logs };
+  const incoming = await stats.readReport(new Request("http://local", {method:"POST",body:JSON.stringify(report)}));
+  assert.ok(incoming);
+  assert.equal(stats.update(state, {submit:incoming}, 5), 200);
+  assert.deepEqual(state.requested.logs, logs);
+  assert.equal(stats.update(state, {submit:incoming}, 6), 409);
+  assert.equal(stats.current(state, 6 + stats.retention).requested, undefined);
+  for (const bad of [null, [], {"x.log":"secret"}, {"../cuda-status.log":"GPU instance ready"},
+    {"cuda-status.log":"GPU instance ready"}, {"constructor":"secret"},
+    {"captions-layer.log":"active-cue=private caption"}, {"captions-placement.log":"0ms user_name"},
+    {"captions-host.log":"1797200000000 eval ok 0ms"}, {"metal-status.log":"GPU render error: /private/secret"},
+    {"metal-status.log": "GPU filter registered\n".repeat(55)+"GPU instance ready"}]) {
+    assert.equal(stats.parseReport({...report, logs:bad}), null);
+  }
+  assert.equal(stats.parseReport({...problem, logs}), null, "automatic errors should never probe a project");
+  const windows = { ...metrics, platform:"win32", renderer:"cuda" };
+  const cuda = {"cuda-status.log":"CUDA filter registered\nGPU render error: Font family is not installed; publish its DirectWrite family name from CEP\nGPU render error: [other]"};
+  assert.deepEqual(stats.parseReport({...problem, metrics:windows, logs:cuda}).logs, cuda);
+});
+
 test("one host, one reply, one day, independent automatic error records", () => {
   const now=1000000, state=stats.current(null,now);
   assert.equal(stats.update(state,issue,now),200);
@@ -61,6 +90,61 @@ test("one host, one reply, one day, independent automatic error records", () => 
   const expired=stats.current(state,now+stats.retention+5);
   assert.equal(expired.errors.length,0);
   assert.equal(expired.requested,undefined);
+});
+
+test("Captions requests require a capable panel, keep one preview, then resolve or cancel by ID",()=>{
+  const state=stats.current(null,1000);
+  const check={...issue,captions:true};
+  assert.equal(stats.update(state,{...check,issue:"AEFT"},1000),409);
+  assert.equal(stats.update(state,check,1010),200);
+  const id=state.pending.id;
+  assert.equal(stats.pending(state).request,null);
+  assert.deepEqual(stats.pending(state,true).request,{id,host:"PPRO",captions:true,waiting:false});
+  assert.equal(stats.update(state,{submit:reply(id)},1020),409);
+  const submit=log=>stats.update(state,{submit:stats.parseReport({schema:1,trigger:"request",
+    requestId:id,metrics,logs:{"captions-layer.log":log}})},1040);
+  assert.equal(submit("layer=no-target"),200);
+  assert.equal(stats.pending(state,true).request.waiting,true);
+  assert.deepEqual(Object.keys(stats.pending(state,true).request).sort(),["captions","host","id","waiting"]);
+  assert.equal(state.pending.preview.logs["captions-layer.log"],"layer=no-target");
+  assert.equal(submit("layer=multiple"),409);
+  assert.equal(stats.current(state,1010+86400000).pending,undefined);
+  assert.equal(stats.update(state,{cancel:"stale"},1030),409);
+  assert.equal(submit("layer=native\nsource=linked\nchecked-at=sample\nsamples=different"),200);
+  assert.equal(state.pending,undefined);
+  assert.match(state.requested.logs["captions-layer.log"],/samples=different/);
+  assert.equal(stats.update(state,check,70000),200);
+  const next=state.pending.id;
+  assert.equal(stats.update(state,{cancel:next},70001),200);
+  assert.equal(stats.update(state,{submit:reply(next)},70002),409);
+  assert.equal(state.requested.requestId,id);
+});
+
+test("the signed panel route only delivers a Captions ticket to a compatible client",async()=>{
+  const state=stats.current(null,1000);
+  stats.update(state,{...issue,captions:true},1000);
+  const deviceStats=async (...args)=>{
+    const change=args.at(-1);
+    return {state,status:change?stats.update(state,change,1300):200};
+  };
+  const identity=async()=>({id:9,user_id:"user"});
+  const route=load("../app/(main)/api/cep/support/stats/route.ts",{
+    "@/lib/cep-stats":stats,"@/lib/cep-auth":{resolveCepBearerUser:identity},
+    "@/lib/cep-service":{cepAuth:{authenticate:identity}},"@/app/database/pool":{pool:{}},
+    "@/lib/cep-stats-store":{createStatsStore:()=>deviceStats,deviceStats},
+  });
+  const base="https://example.test/api/cep/support/stats";
+  const poll=async (suffix="")=>(await (await route.GET(new Request(base+suffix))).json()).request;
+  assert.equal(await poll(),null);
+  const ticket=await poll("?captions=1");
+  assert.equal(ticket.captions,true);
+  const post=log=>route.POST(new Request(base,{method:"POST",body:JSON.stringify({schema:1,trigger:"request",
+    requestId:ticket.id,metrics,logs:{"captions-layer.log":log}})}));
+  assert.equal((await post("layer=no-sequence")).status,202);
+  assert.equal((await poll("?captions=1")).waiting,true);
+  assert.equal((await post("layer=native\nsource=playhead\nsamples=unknown")).status,202);
+  assert.equal(await poll("?captions=1"),null);
+  assert.equal((await post("layer=native")).status,409);
 });
 
 test("non-authenticated clients cannot see pending requests or upload", async () => {
@@ -99,6 +183,17 @@ test("admin access, same origin and dedicated Odin routing",async()=>{
   assert.equal((await post(3,base)).status,200);
   assert.equal((await post(900000001,base)).status,200);
   assert.deepEqual(calls,[[{id:12,deviceId:77,client:"gal-cep"},{issue:"PPRO",operatorId:2}],["cep-stats","dev_77",{host:"PPRO",operatorId:2}]]);
+  const action=(author,body)=>route.POST(new NextRequest(base+"/api/admin/cep-stats?author_id="+author+"&user_id=12&device_id=dev_77",
+    {method:"POST",headers:{origin:base,host:"motionflow.pro"},body:JSON.stringify(body)}));
+  assert.equal((await action(3,{host:"AEFT",captions:true})).status,400);
+  for(const author of [3,900000001]){
+    const body={host:"PPRO",captions:true};
+    assert.equal((await action(author,body)).status,200);
+    assert.deepEqual(calls.at(-1).at(-1),author===3?{issue:"PPRO",captions:true,operatorId:2}:{...body,operatorId:2});
+    const cancel="1be2697b-acd5-431f-af31-9a87cff21db1";
+    assert.equal((await action(author,{cancel})).status,200);
+    assert.deepEqual(calls.at(-1).at(-1),author===3?{cancel}:{cancel,operatorId:2});
+  }
 });
 
 test("MySQL binds device, account and brand together under lock and never returns another device's data", async()=>{

@@ -24,7 +24,7 @@ async function handle(req: Request) {
     if (req.method === "POST" && !report) return json({ error: "INVALID_REPORT" }, 400);
     const result = await deviceStats(identity, report ? { submit: report } : undefined);
     if (!result) return json({ error: "FORBIDDEN" }, 403);
-    if (!report) return json(pending(result.state));
+    if (!report) return json(pending(result.state, new URL(req.url).searchParams.get("captions") === "1"));
     if (result.status !== 200) return json({ ok: false }, result.status);
     return json({ ok: true }, 202);
   } catch { return json({ error: "UNAVAILABLE" }, 503); }
