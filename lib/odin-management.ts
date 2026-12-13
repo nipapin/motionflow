@@ -1,6 +1,6 @@
 import "server-only";
 
-export async function odinManagementRequest(query: URLSearchParams, body?: Record<string, unknown>) {
+export async function odinManagementRequest(query: URLSearchParams, body?: Record<string, unknown>, resource: "users" | "cep-stats" = "users") {
   const origin = process.env.ODIN_MANAGEMENT_ORIGIN?.trim();
   const secret = process.env.ODIN_MANAGEMENT_SECRET;
   if (!origin || !secret || secret.length < 32) throw new Error("ODIN_NOT_CONFIGURED");
@@ -9,7 +9,7 @@ export async function odinManagementRequest(query: URLSearchParams, body?: Recor
   catch { throw new Error("ODIN_NOT_CONFIGURED"); }
   // Both sites may run on one host. HTTP is permitted only on loopback.
   if (base.username || base.password || (base.protocol !== "https:" && !(base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname)))) throw new Error("ODIN_NOT_CONFIGURED");
-  const url = new URL("/api/integrations/motionflow/users", base);
+  const url = new URL(resource === "cep-stats" ? "/api/integrations/motionflow/cep-stats" : "/api/integrations/motionflow/users", base);
   url.search = query.toString();
   const response = await fetch(url, {
     method: body ? "POST" : "GET", cache: "no-store", redirect: "error",

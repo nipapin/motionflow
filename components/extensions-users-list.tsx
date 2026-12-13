@@ -1,6 +1,7 @@
 "use client";
 
 import { useServerTable } from "@/hooks/use-server-table";
+import { CepDeviceStats } from "@/components/cep-device-stats";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1117,6 +1118,7 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
                             Revoke
                           </Button>
                         </div>
+                        <CepDeviceStats authorId={authorId} userId={openDevicesUser.user_id} deviceId={device.device_id} />
                       </li>
                     );
                   })}

@@ -49,6 +49,7 @@ export async function deleteAdminUser(id: number, adminUserId: number): Promise<
         "cep_auth_sessions",
         "cep_client_sessions",
         "cep_error_reports",
+        "cep_device_stats",
         "cep_devices",
         "sessions",
         "user_favorites",

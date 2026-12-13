@@ -2,6 +2,8 @@
 
 import { FilterableTable } from "@/components/ui/filterable-table";
 import { useServerTable } from "@/hooks/use-server-table";
+import { CepDeviceStats } from "@/components/cep-device-stats";
+import { ODIN_PACKAGES_AUTHOR_ID } from "@/lib/odin-packages";
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -161,7 +163,16 @@ export function OdinUsersAdmin() {
           {needsDate(pending.action) && <div className="space-y-2"><label className="block text-sm">{pending.action === "grant" ? "Access" : "Subscription"} until (your local time)<Input type="datetime-local" value={expires} disabled={busy} onChange={e => setExpires(e.target.value)} /></label><div className="flex gap-2">{[30, 90, 365].map(days => <Button key={days} variant="outline" size="sm" disabled={busy} onClick={() => setExpires(localDate(new Date(Math.max(Date.now(), Date.parse(expires) || 0) + days * 86400000).toISOString()))}>+{days} days</Button>)}</div></div>}
           <label className="block text-sm">Reason (optional)<Input value={reason} maxLength={500} onChange={e => setReason(e.target.value)} /></label>
           <div className="flex gap-2"><Button disabled={busy || (needsDate(pending.action) && !expires) || (editsSubscription(pending.action) && !plan.trim())} onClick={apply}>{busy ? "Saving…" : "Confirm"}</Button><Button variant="outline" disabled={busy} onClick={() => setPending(null)}>Cancel</Button></div></div>}
-        <div><h3 className="mb-2 font-medium">Active CEP devices</h3>{detail.devices.length === 0 && <p className="text-sm">No active devices.</p>}{detail.devices.map(device => <div key={device.id} className="flex items-center justify-between gap-3 border-b py-2 text-sm"><span>{device.name || "Device"} · {device.os} · {when(device.last_seen_at)}</span><Button variant="outline" disabled={busy} onClick={() => setPending({ action: "revoke_device", label: `Revoke device ${device.name || device.id}`, device_id: device.id })}>Revoke</Button></div>)}</div>
+        <div><h3 className="mb-2 font-medium">Active CEP devices</h3>
+          {detail.devices.length === 0 && <p className="text-sm">No active devices.</p>}
+          {detail.devices.map(device => <div key={device.id} className="border-b py-2 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span>{device.name || "Device"} · {device.os} · {when(device.last_seen_at)}</span>
+              <Button variant="outline" disabled={busy} onClick={() => setPending({ action: "revoke_device", label: `Revoke device ${device.name || device.id}`, device_id: device.id })}>Revoke</Button>
+            </div>
+            <CepDeviceStats authorId={ODIN_PACKAGES_AUTHOR_ID} userId={detail.user.id} deviceId={device.id} />
+          </div>)}
+        </div>
         <div><h3 className="mb-2 font-medium">Recent management changes</h3>{detail.audit.map(entry => <p key={entry.id} className="mb-2 text-xs text-muted-foreground">{when(entry.created_at)} · {entry.actor} · {entry.action} · {entry.reason}</p>)}</div>
       </div>}
     </DialogContent></Dialog>
