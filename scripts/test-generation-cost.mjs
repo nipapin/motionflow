@@ -73,7 +73,7 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
         const { candidates } = JSON.parse(input.prompt);
         return JSON.stringify({
           reviews: candidates.map(({ id }) => ({ candidate_id: id, click_score: 4, angle: `Angle ${id}`, reason: "Fixture candidate" })),
-          final_titles: candidates.slice(0, 3).map(({ id, title }) => ({
+          final_titles: candidates.slice(-3).map(({ id, title }) => ({
             source_candidate_id: id, action: "keep", title,
             angle: `Angle ${id}`, hook: "Fixture hook", reason: "Fixture selection",
           })),
@@ -110,10 +110,10 @@ function route(tool, { seconds = 301, modelSeconds = seconds, left = 10, highlig
   const form = new Map([["file", new File(["audio"], "test.mp3", { type: "audio/mpeg" })], ["durationSeconds", String(seconds)]]);
   if (highlights) form.set("highlights", "true");
   return {
-    call: (body = {}) => module.POST({
+    call: (body = {}, signal = new AbortController().signal) => module.POST({
       formData: async () => form,
       json: async () => ({ chunks: [{ text: "Hello", timestamp: [0, seconds] }], durationSeconds: seconds, ...body }),
-      signal: new AbortController().signal,
+      signal,
     }),
     charges, usageRuns, models, modelInputs, modelCalls: () => modelCalls,
   };
@@ -136,7 +136,7 @@ test("regenerating Viral titles retries invalid Gemini output at each stage and 
   const response = await r.call({ target: "titles" });
 
   assert.equal(response.status, 200);
-  assert.deepEqual(Array.from(response.body.titles), ["One", "Two", "Three"]);
+  assert.deepEqual(Array.from(response.body.titles), ["Seven", "Eight", "Nine"]);
   assert.deepEqual(r.models, Array(4).fill("google/gemini-3-pro"));
   const [draft, draftRetry, editor, editorRetry] = r.modelInputs;
   assert.equal(JSON.parse(draft.system_instruction.match(/JSON syntax example[^\n]*: (\{[^\n]+\})/)[1]).titles.length, 9);
@@ -148,6 +148,64 @@ test("regenerating Viral titles retries invalid Gemini output at each stage and 
     assert.equal(input.system_instruction.includes("previous response failed JSON validation"), index % 2 === 1);
   }
   assert.deepEqual(r.charges, [{ tool: "chapters", cost: 1 }]);
+});
+
+test("full Viral generation retries only the editor on malformed JSON and uses its selection", async () => {
+  const r = route("chapters", {
+    outputForCall: (_input, call) => {
+      if (call === 2) return ['{"reviews":[{"candidate_id":1} {"candidate_id":2}]}'];
+    },
+  });
+  const response = await r.call({ target: "all", style: "viral" });
+  assert.equal(response.status, 200);
+  assert.equal(r.modelCalls(), 3);
+  const [draft, editor, retry] = r.modelInputs;
+  const example = JSON.parse(draft.system_instruction.match(/JSON syntax example[^\n]*: (\{[^\n]+\})/)[1]);
+  assert.deepEqual(Object.keys(example), ["titles", "sections", "description", "tags"]);
+  assert.equal(example.titles.length, 9);
+  assert.equal(retry.prompt, editor.prompt);
+  assert.match(retry.system_instruction, /previous response failed JSON validation/);
+  for (const input of [draft, editor, retry]) {
+    assert.equal(input.thinking_level, "low");
+    assert.equal(input.max_output_tokens, 8192);
+  }
+  assert.deepEqual(Array.from(response.body.titles), ["Seven", "Eight", "Nine"]);
+  assert.deepEqual(r.charges, [{ tool: "chapters", cost: 2 }]);
+});
+
+test("two invalid Viral edits preserve the full draft and the free captions follow-up", async () => {
+  const r = route("chapters", {
+    receipt: true, left: 0,
+    outputForCall: (_input, call) => {
+      if (call === 2) return ['{"reviews":'];
+      if (call === 3) return ['{"final_titles":[]}'];
+    },
+  });
+  const response = await r.call({ target: "all", style: "viral", chaptersReceipt: "receipt" });
+  assert.equal(response.status, 200);
+  assert.equal(r.modelCalls(), 3);
+  assert.deepEqual(Array.from(response.body.titles), ["One", "Two", "Three"]);
+  assert.equal(response.body.sections.length, 1);
+  assert.equal(response.body.sections[0].topic, "Intro");
+  assert.equal(response.body.sections[0].time, 0);
+  assert.equal(response.body.description, "Description");
+  assert.deepEqual(Array.from(response.body.tags), ["audio"]);
+  assert.equal(response.body.cost, 0);
+  assert.deepEqual(r.charges, [{ tool: "chapters", cost: 0 }]);
+});
+
+test("cancelling the Viral editor retry never commits the fallback or charges credits", async () => {
+  const controller = new AbortController();
+  const r = route("chapters", {
+    outputForCall: (_input, call) => {
+      if (call === 3) controller.abort();
+      if (call > 1) return ["invalid"];
+    },
+  });
+  const response = await r.call({ target: "all", style: "viral" }, controller.signal);
+  assert.equal(r.modelCalls(), 3);
+  assert.notEqual(response.status, 200);
+  assert.deepEqual(r.charges, []);
 });
 
 test("regenerating Viral titles with two invalid editor responses fails without charging", async () => {

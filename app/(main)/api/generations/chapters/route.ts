@@ -54,7 +54,7 @@ type ChapterStyle = "balanced" | "viral" | "professional" | "search";
 const CHAPTER_STYLES: ChapterStyle[] = ["balanced", "viral", "professional", "search"];
 
 function titleJsonInput(
-    input: { prompt: string; system_instruction: string; max_output_tokens: number },
+    input: { prompt: string; system_instruction: string },
     retry: boolean,
 ) {
     // Replicate's Gemini 3 Pro schema exposes thinking_level but no JSON mode.
@@ -341,15 +341,19 @@ function systemPromptFor(target: Target, languageName?: string, style: ChapterSt
     const brief = STYLE_BRIEFS[style];
 
     const shapeParts: string[] = [];
-    if (wantTitles) shapeParts.push('"titles": string[]');
     if (wantChapters) shapeParts.push('"sections": [{"topic": string, "start_index": number}, ...]');
     if (wantDescription) shapeParts.push('"description": string');
     if (wantTags) shapeParts.push('"tags": string[]');
 
     const titleCount = viralTitles ? VIRAL_CANDIDATE_COUNT : TITLE_COUNT;
-    const outputShape = target === "titles"
-        ? `JSON syntax example (replace every placeholder with a real title): ${JSON.stringify({
+    const outputShape = wantTitles
+        ? `JSON syntax example (replace every placeholder with real content): ${JSON.stringify({
             titles: Array.from({ length: titleCount }, (_, index) => `Title ${index + 1}`),
+            ...(target === "all" ? {
+                sections: [{ topic: "Topic", start_index: 0 }],
+                description: "Description",
+                tags: Array.from({ length: MIN_TAGS }, (_, index) => `Tag ${index + 1}`),
+            } : {}),
         })}`
         : `Shape: {${shapeParts.join(", ")}}.`;
     const lines = [
@@ -632,12 +636,9 @@ export async function POST(req: NextRequest) {
           const wantDescription = target === "all" || target === "description";
           const wantTags = target === "all" || target === "tags";
           const useViralEditor = style === "viral" && wantTitles;
-          const regeneratingTitles = target === "titles";
-          const maxOutputTokens = useViralEditor ? 4096 : target === "all" || target === "chapters" ? 3072 : 1024;
           const draftInput = {
               prompt,
               system_instruction: systemPromptFor(target, languageName, style),
-              max_output_tokens: maxOutputTokens,
           };
 
           const runOnce = async (retry: boolean): Promise<ChaptersResponse> => {
@@ -645,7 +646,9 @@ export async function POST(req: NextRequest) {
               try {
                   output = await replicate.run(CHAPTERS_MODEL, {
                       signal: req.signal,
-                      input: regeneratingTitles ? titleJsonInput(draftInput, retry) : draftInput,
+                      input: wantTitles
+                          ? titleJsonInput(draftInput, retry)
+                          : { ...draftInput, max_output_tokens: wantChapters ? 3072 : 1024 },
                   });
               } catch (err) {
                   console.error("[chapters generation] replicate error:", err);
@@ -736,19 +739,16 @@ export async function POST(req: NextRequest) {
                       candidates,
                       languageName,
                   ),
-                  system_instruction: regeneratingTitles
-                      ? editorSystemPrompt + "\n\n" +
-                        'Check every final title against its source before returning JSON. An action of "keep" requires a verbatim copy, including capitalization and punctuation. Mark any changed source title as "rewrite".'
-                      : editorSystemPrompt,
-                  max_output_tokens: 4096,
+                  system_instruction: editorSystemPrompt + "\n\n" +
+                      'Check every final title against its source before returning JSON. An action of "keep" requires a verbatim copy, including capitalization and punctuation. Mark any changed source title as "rewrite".',
               };
-              const editorAttempts = regeneratingTitles ? 2 : 1;
+              const editorAttempts = 2;
               for (let attempt = 0; attempt < editorAttempts; attempt++) {
                   let editorOutput: unknown;
                   try {
                       editorOutput = await replicate.run(CHAPTERS_MODEL, {
                           signal: req.signal,
-                          input: regeneratingTitles ? titleJsonInput(editorInput, attempt > 0) : editorInput,
+                          input: titleJsonInput(editorInput, attempt > 0),
                       });
                   } catch (err) {
                       console.error("[chapters generation] Viral editor provider error:", err);
@@ -764,13 +764,21 @@ export async function POST(req: NextRequest) {
                       result.titles = parseViralEditedTitles(extractJsonObject(editorText), candidates);
                       break;
                   } catch (err) {
-                      console.error("[chapters generation] Invalid Viral editor response:", err);
-                      if (attempt + 1 === editorAttempts || req.signal.aborted) {
-                          return NextResponse.json(
-                              { error: GENERIC_ERROR, code: "CHAPTERS_EDITOR_PARSE_FAILED" },
-                              { status: 502 },
-                          );
+                      if (!req.signal.aborted && attempt + 1 < editorAttempts) {
+                          console.warn("[chapters generation] Invalid Viral editor response, retrying:", err);
+                          continue;
                       }
+                      // The full draft already has nine distinct, validated title candidates.
+                      if (!req.signal.aborted && target === "all") {
+                          console.warn("[chapters generation] Invalid Viral editor retry, using draft titles:", err);
+                          result.titles = candidates.slice(0, TITLE_COUNT);
+                          break;
+                      }
+                      console.error("[chapters generation] Invalid Viral editor response:", err);
+                      return NextResponse.json(
+                          { error: GENERIC_ERROR, code: "CHAPTERS_EDITOR_PARSE_FAILED" },
+                          { status: 502 },
+                      );
                   }
               }
           }
