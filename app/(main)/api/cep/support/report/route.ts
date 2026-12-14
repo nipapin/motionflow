@@ -5,6 +5,8 @@ import { resolveCepBearerUser, type CepBearerUser } from "@/lib/cep-auth";
 import { getCepClientConfig, type CepClientConfig } from "@/lib/cep-client-registry";
 import { getActiveAuthorSubscriptionRow } from "@/lib/cep-entitlements";
 import { insertCepErrorReport } from "@/lib/cep-error-reports";
+import { classifyCepError } from "@/lib/cep-error-classifier";
+import { reserveCepAlert } from "@/lib/cep-error-alerts";
 import { getPurchasesForUser } from "@/lib/purchases";
 import { resolveSpunkramSubscriptionTierId } from "@/lib/spunkram-paddle-config";
 import { getActiveSubscriptionForUser } from "@/lib/subscriptions";
@@ -90,6 +92,7 @@ function isRateLimited(key: string): boolean {
   const now = Date.now();
   const entry = rateBuckets.get(key);
   if (!entry || now >= entry.resetAt) {
+    if (rateBuckets.size >= 4096) rateBuckets.delete(rateBuckets.keys().next().value!);
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
     return false;
   }
@@ -441,21 +444,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const ip = clientIp(req);
-    const rateKey = `${ip}:${report.action}:${simpleHash(report.error)}`;
-    if (isRateLimited(rateKey)) {
+    // Keep the IP guard for unverified traffic. A saved duplicate is a
+    // successful report even when its Telegram notification is suppressed.
+    const verified = persisted && user?.client === report.client;
+    const { code } = classifyCepError(report, report.extra);
+    const rateKey = `${clientIp(req)}:${report.client}:${report.host.appId}:${simpleHash(code)}`;
+    if (!verified && isRateLimited(rateKey)) {
       return NextResponse.json(
         { error: "RATE_LIMITED", message: "Too many reports", persisted },
         { status: 429, headers: CORS_HEADERS },
       );
     }
 
-    const text = formatTelegramMessage(report, user, account);
+    const finishAlert = await reserveCepAlert(report.client, report.host.appId, code, verified);
+    if (!finishAlert) {
+      return NextResponse.json(
+        { ok: true, delivered: false, persisted, reason: "duplicate_alert" },
+        { status: 202, headers: CORS_HEADERS },
+      );
+    }
 
     let telegram = false;
     let telegram_error: string | undefined;
     let telegram_diag: Record<string, unknown> | undefined;
     try {
+      const text = formatTelegramMessage({ ...report, error_code: code }, user, account);
       const tg = await sendTelegramSupportReport(text);
       telegram = tg.ok;
       telegram_error = tg.error;
@@ -465,12 +478,14 @@ export async function POST(req: NextRequest) {
       telegram = false;
       telegram_error =
         err instanceof Error ? err.message : "telegram_threw";
+    } finally {
+      await finishAlert(telegram);
     }
 
     return NextResponse.json(
       {
         ok: true,
-        delivered: true,
+        delivered: telegram,
         persisted,
         telegram,
         ...(telegram
