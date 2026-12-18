@@ -15,8 +15,13 @@ import {
   listRecentErrorsForDevices,
   type CepErrorReportSummary,
 } from "@/lib/cep-error-reports";
-import { getCepClientByAuthorId } from "@/lib/cep-client-registry";
-import { getActiveAuthorSubscription } from "@/lib/cep-entitlements";
+import { getCepClientByAuthorId, ODIN_CEP_CLIENT } from "@/lib/cep-client-registry";
+import {
+  authorSubscriptionFromRow, cepAiGenerationsLimit,
+  getActiveAuthorSubscription, getActiveAuthorSubscriptionRows,
+} from "@/lib/cep-entitlements";
+import { getPageGenerationBalances, type GenerationBalance } from "@/lib/generations";
+import { MOTIONFLOW_CREDITS_AUTHOR_ID } from "@/lib/user-generation-credits";
 import { formatAuthorSubscriptionLabel } from "@/lib/author-subscription-label";
 import { getOwnedItemIdSet } from "@/lib/purchases";
 import {
@@ -25,19 +30,13 @@ import {
 } from "@/lib/packages-projects";
 import { ensurePackagesProjectsTable } from "@/lib/packages-authors-db";
 import { getCepDevicesOnlineMap } from "@/lib/cep-presence";
-import {
-  resolveSpunkramSubscriptionTierId,
-  SPUNKRAM_AUTHOR_ID,
-} from "@/lib/spunkram-paddle-config";
-
-import { activeAuthorSubscriptionSql, buildExtensionUsersQuery } from "@/lib/extension-users-query";
+import { buildExtensionUsersQuery } from "@/lib/extension-users-query";
 import type { ExtensionUserFilters } from "@/lib/user-list-filters";
 import type { TableViewState } from "@/lib/table-query";
 import { readTableFacet } from "@/lib/table-query-sql";
 import { ensureSchema as ensureErrorsSchema } from "@/lib/cep-error-reports";
 
 const DEVICES_TABLE = "cep_devices";
-const SUB_TABLE = "subscription_systems";
 const SOLD_TABLE = "sold_items";
 const PAGE_SIZE = 50;
 
@@ -71,6 +70,7 @@ export type ExtensionUserGroupDto = {
   devices: ExtensionDeviceDto[];
   /** Entitled packs: one-time purchase, subscription, or free. */
   acquired_count: number;
+  generations?: GenerationBalance | null;
   subscription_active: boolean;
   subscription_label: string | null;
   subscription_source: "admin" | "paddle" | "none";
@@ -293,14 +293,26 @@ export async function listExtensionUsersForAuthor(opts: {
     countErrorsForDevices(deviceIds),
     listLatestSessionsForDevices(deviceIds),
     getCepDevicesOnlineMap(deviceIds),
-    loadSubscriptionBadges(userIds, opts.authorId),
+    getActiveAuthorSubscriptionRows(userIds, opts.authorId),
     listVisiblePackagesProjects(opts.authorId),
   ]);
 
-  const ownedByUser = await loadOwnedItemIdsByUser(
-    userIds,
-    ownershipLookupIdsForProjects(projects),
-  );
+  const subscriptions = new Map(userIds.map(id => [id, authorSubscriptionFromRow(subRows.get(id))]));
+  const [ownedByUser, balances] = await Promise.all([
+    loadOwnedItemIdsByUser(userIds, ownershipLookupIdsForProjects(projects)),
+    cfg && cfg.client !== ODIN_CEP_CLIENT
+      ? getPageGenerationBalances(
+          cfg.platformSubscription ? MOTIONFLOW_CREDITS_AUTHOR_ID : cfg.authorId,
+          userIds.map(userId => {
+            const sub = subscriptions.get(userId)!;
+            return { userId, subscribed: sub.active, limit: cepAiGenerationsLimit(cfg, sub) };
+          }),
+        ).catch(() => {
+          console.error("[extensions/users] Generation balances unavailable for author", opts.authorId);
+          return new Map<number, GenerationBalance>();
+        })
+      : undefined,
+  ]);
 
   const devicesByUser = new Map<number, ExtensionDeviceDto[]>();
   for (const r of deviceRows) {
@@ -341,15 +353,12 @@ export async function listExtensionUsersForAuthor(opts: {
           ? d.last_seen_at
           : best;
       }, toIso(u.last_seen_at));
-    const badge = subRows.get(userId) ?? {
-      subscription_active: false,
-      subscription_label: null,
-      subscription_source: "none" as const,
-    };
+    const sub = subscriptions.get(userId)!;
+    const row = subRows.get(userId);
     const acquired_count = buildEntitledPacks({
       projects,
       ownedIds: ownedByUser.get(userId) ?? new Set(),
-      subscriptionActive: badge.subscription_active,
+      subscriptionActive: sub.active,
     }).length;
     return {
       user_id: userId,
@@ -360,7 +369,13 @@ export async function listExtensionUsersForAuthor(opts: {
       online_count: devices.filter((d) => d.online).length,
       devices,
       acquired_count,
-      ...badge,
+      generations: balances ? balances.get(userId) ?? null : undefined,
+      subscription_active: sub.active,
+      subscription_label: row ? formatAuthorSubscriptionLabel({
+        authorId: opts.authorId, active: sub.active, plan: row.plan,
+        productName: row.paddle_product_name, priceId: row.paddle_price_id, tierId: sub.tierId,
+      }) : null,
+      subscription_source: !row ? "none" : row.system?.toLowerCase() === "admin" ? "admin" : "paddle",
     };
   });
 
@@ -410,113 +425,6 @@ export async function extensionUsersTableFacet(opts: { authorId: number; q?: str
   const client = getCepClientByAuthorId(opts.authorId)?.client ?? null;
   const query = buildExtensionUsersQuery({ ...opts, client, tableFacet: columnId });
   return readTableFacet(query.fromSql, query.params, query.columns, columnId, search);
-}
-
-async function loadSubscriptionBadges(
-  userIds: number[],
-  authorId: number,
-): Promise<
-  Map<
-    number,
-    {
-      subscription_active: boolean;
-      subscription_label: string | null;
-      subscription_source: "admin" | "paddle" | "none";
-    }
-  >
-> {
-  const out = new Map<
-    number,
-    {
-      subscription_active: boolean;
-      subscription_label: string | null;
-      subscription_source: "admin" | "paddle" | "none";
-    }
-  >();
-  if (userIds.length === 0) return out;
-
-  const pool = getPool();
-  type Row = RowDataPacket & {
-    buyer_id: number;
-    status: number;
-    plan: string | null;
-    ends_at: string | Date | null;
-    paddle_billing_period_ends_at: string | Date | null;
-    paddle_product_name: string | null;
-    paddle_price_id: string | null;
-    system: string | null;
-  };
-  const placeholders = userIds.map(() => "?").join(",");
-  const [rows] = await pool.execute<Row[]>(
-    `SELECT buyer_id, status, plan, ends_at, paddle_billing_period_ends_at,
-            paddle_product_name, paddle_price_id, \`system\`
-     FROM \`${SUB_TABLE}\`
-     WHERE author_id = ? AND buyer_id IN (${placeholders})
-     ORDER BY ${activeAuthorSubscriptionSql("subscription_systems")} DESC, id DESC`,
-    [authorId, ...userIds],
-  );
-
-  const seen = new Set<number>();
-  for (const r of rows) {
-    const buyerId = Number(r.buyer_id);
-    if (seen.has(buyerId)) continue;
-    seen.add(buyerId);
-
-    const a = toIso(r.ends_at);
-    const b = toIso(r.paddle_billing_period_ends_at);
-    const endsAt = !a ? b : !b ? a : new Date(a) >= new Date(b) ? a : b;
-    const endsOk =
-      endsAt == null ||
-      (Number.isFinite(Date.parse(String(endsAt))) &&
-        new Date(String(endsAt)) > new Date());
-    const status = Number(r.status);
-    const active =
-      (status === 1 && endsOk) ||
-      (status === -1 &&
-        endsAt != null &&
-        Number.isFinite(Date.parse(String(endsAt))) &&
-        new Date(String(endsAt)) > new Date());
-
-    const system = String(r.system ?? "").toLowerCase();
-    const source: "admin" | "paddle" | "none" = !active
-      ? "none"
-      : system === "admin"
-        ? "admin"
-        : "paddle";
-
-    const tierId =
-      authorId === SPUNKRAM_AUTHOR_ID
-        ? resolveSpunkramSubscriptionTierId({
-            priceId: r.paddle_price_id,
-            plan: r.plan,
-            productName: r.paddle_product_name,
-          })
-        : null;
-
-    out.set(buyerId, {
-      subscription_active: active,
-      subscription_label: formatAuthorSubscriptionLabel({
-        authorId,
-        active,
-        plan: r.plan,
-        productName: r.paddle_product_name,
-        priceId: r.paddle_price_id,
-        tierId,
-      }),
-      subscription_source: source,
-    });
-  }
-
-  for (const id of userIds) {
-    if (!out.has(id)) {
-      out.set(id, {
-        subscription_active: false,
-        subscription_label: null,
-        subscription_source: "none",
-      });
-    }
-  }
-  return out;
 }
 
 type SessionInfo = {

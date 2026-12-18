@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 type Balance = { authorId: number; extensionName: string; extraBalance: number };
-export function AuthorExtraGenerations({ authorId, userId }: { authorId: number; userId: number }) {
+export function AuthorExtraGenerations({ authorId, userId, onGranted }: { authorId: number; userId: number; onGranted: () => void }) {
   const id = useId();
   const [balance, setBalance] = useState<Balance | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,6 +58,7 @@ export function AuthorExtraGenerations({ authorId, userId }: { authorId: number;
         throw new Error("The balance changed. Review the latest balance before saving again.");
       }
       if (!response.ok) throw new Error(data.error === "BALANCE_LIMIT" ? "The maximum extra-generation balance has been reached." : "Could not add generations. Retry to check this request safely.");
+      onGranted();
       if (!mounted.current) return;
       setBalance(data);
       setSuccess(`Extra balance for ${data.extensionName}: ${data.extraBalance.toLocaleString("en-US")}.`);

@@ -92,17 +92,33 @@ export async function getActiveAuthorSubscriptionRow(
   authorId: number,
   connection?: PoolConnection,
 ) {
+  return (await getActiveAuthorSubscriptionRows([userId], authorId, connection)).get(userId);
+}
+
+/** Use the same entitlement rules for the extension and the Authors user list. */
+export async function getActiveAuthorSubscriptionRows(
+  userIds: number[],
+  authorId: number,
+  connection?: PoolConnection,
+) {
+  const active = new Map<number, SubRow>();
+  if (!userIds.length) return active;
   const pool = connection ?? getPool();
-  const [rows] = await pool.execute<SubRow[]>(
-    { sql: `SELECT id, author_id, subscription_id, \`system\`, status, plan, ends_at, paddle_billing_period_ends_at, scheduled_change_action,
+  const [rows] = await pool.execute<(SubRow & { buyer_id: number })[]>(
+    { sql: `SELECT buyer_id, id, author_id, subscription_id, \`system\`, status, plan, ends_at, paddle_billing_period_ends_at, scheduled_change_action,
             paddle_product_name, paddle_price_id
      FROM \`${SUB_TABLE}\`
-     WHERE buyer_id = ? AND author_id = ?
+     WHERE buyer_id IN (${userIds.map(() => "?").join(",")}) AND author_id = ?
      ORDER BY id DESC`, dateStrings: true, timezone: "Z" },
-    [userId, authorId],
+    [...userIds, authorId],
   );
-  const sandboxBuyer = accountingCatalog().sandboxBuyerIds.includes(userId);
-  return rows.find((row) => (row.system !== "paddle_sandbox" || sandboxBuyer) && rowIsActive(row));
+  const { sandboxBuyerIds } = accountingCatalog();
+  for (const row of rows) {
+    const id = Number(row.buyer_id);
+    if (active.has(id) || (row.system === "paddle_sandbox" && !sandboxBuyerIds.includes(id))) continue;
+    if (rowIsActive(row)) active.set(id, row);
+  }
+  return active;
 }
 
 export async function getActiveAuthorSubscription(
@@ -111,6 +127,10 @@ export async function getActiveAuthorSubscription(
   connection?: PoolConnection,
 ): Promise<CepAuthorSubscription> {
   const active = await getActiveAuthorSubscriptionRow(userId, authorId, connection);
+  return authorSubscriptionFromRow(active);
+}
+
+export function authorSubscriptionFromRow(active: SubRow | undefined): CepAuthorSubscription {
   if (!active) {
     return {
       active: false,

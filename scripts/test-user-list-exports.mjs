@@ -120,6 +120,66 @@ test("authorized exports pass filters to the selection and reject invalid dates 
   }
 });
 
+const authorListMocks = {
+  "@/lib/account-audit": {}, "@/lib/packages-admin": {}, "@/lib/purchases": {},
+  "@/lib/paddle-accounting/catalog.mjs": { accountingCatalog: () => ({ sandboxBuyerIds: [] }) },
+  "@/lib/cep-auth": {}, "@/lib/cep-client-sessions": { CEP_CLIENT_SESSIONS_TABLE: "cep_client_sessions" },
+  "@/lib/cep-device-installs": { listInstallsForDevices: async () => new Map() },
+  "@/lib/cep-device-active-packs": {},
+  "@/lib/cep-error-reports": { countErrorsForDevices: async () => new Map(), listRecentErrorsForDevices: async () => new Map() },
+  "@/lib/packages-projects": { listVisiblePackagesProjects: async () => [] },
+  "@/lib/packages-authors-db": { ensurePackagesProjectsTable: async () => {}, packagesProjectsTableName: () => "projects" },
+  "@/lib/cep-presence": { getCepDevicesOnlineMap: async () => new Map() },
+};
+
+test("Authors reads plan and extra balances for a page without claiming gifts or mixing scopes", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, extra_generations_count INTEGER);
+    INSERT INTO users VALUES (1, 200), (2, 4), (3, 0), (4, 0);
+    CREATE TABLE user_generation_credits (user_id INTEGER, author_id INTEGER, extra_balance INTEGER, subscription_adjustment INTEGER);
+    INSERT INTO user_generation_credits VALUES (1,1691,7,90), (1,4141,2,0), (1,0,0,-10), (2,1691,3,0);
+    CREATE TABLE user_generations (user_id INTEGER, author_id INTEGER, created_at TEXT);
+    INSERT INTO user_generations VALUES (1,1691,datetime('now','start of month')), (1,1691,'2000-01-01'),
+      (1,0,'2026-01-15 00:00:00'), (1,0,'2099-01-15 00:00:00'), (2,0,'2000-01-01');
+  `);
+  const subscribers = [
+    { buyer_id: 1, id: 4, status: 1, author_id: 1691, plan: "Editor AI", system: "paddle_sandbox" },
+    { buyer_id: 1, id: 3, status: -1, author_id: 1691, plan: "Editor", ends_at: "2099-01-01" },
+    { buyer_id: 2, id: 2, status: 1, author_id: 1691, plan: "Editor AI", ends_at: "2001-01-01" },
+    { buyer_id: 3, id: 1, status: 1, author_id: 1691, plan: "Editor AI" },
+    { buyer_id: 1, id: 5, status: 1, author_id: 4141, plan: "monthly" },
+    { buyer_id: 1, id: 6, status: 1, author_id: null, paddle_product_name: "Creator + AI",
+      paddle_billing_period_starts_at: "2026-01-15 00:00:00", paddle_billing_period_ends_at: "2099-01-15 00:00:00" },
+  ];
+  let queries = 0;
+  const execute = async (options, params) => {
+    const sql = options.sql ?? options;
+    assert.match(sql, /^SELECT /);
+    if (sql.startsWith("SELECT COUNT(*) AS cnt")) return [[{ cnt: 4 }]];
+    if (sql.startsWith("SELECT u.id AS user_id, u.email")) return [[1,2,3,4].map(user_id => ({ user_id }))];
+    if (sql.startsWith("SELECT d.id")) return [[]];
+    if (sql.startsWith("SELECT buyer_id")) {
+      return [sql.includes("AND author_id = ?") ? subscribers.filter(row => row.author_id === params.at(-1)) : subscribers];
+    }
+    assert.match(sql, /user_generation_credits/);
+    queries++;
+    return [db.prepare(sql).all(...params)];
+  };
+  const authors = loader({ ...authorListMocks, "@/lib/db": { getPool: () => ({ execute }) } })("@/lib/cep-extension-users");
+  const read = async authorId => (await authors.listExtensionUsersForAuthor({ authorId })).users.map(u => u.generations);
+  const spunkram = await read(1691);
+  assert.deepEqual(spunkram.map(b => b.total_generations_left), [16,3,100,0]);
+  assert.equal(spunkram[0].subscription_generations_left, 9);
+  assert.equal(spunkram[0].extra_generations_left, 7);
+  assert.deepEqual((await read(4141)).map(b => b.total_generations_left), [102,0,0,0]);
+  assert.deepEqual((await read(6)).map(b => b.total_generations_left), [89,8,5,5]);
+  assert.deepEqual(await read(7777), Array(4).fill(undefined));
+  assert.equal(queries, 3);
+});
+
 // Optional MySQL verification uses only synthetic, connection-scoped temporary
 // tables. Each table reference gets its own copy to avoid MySQL's temporary-table
 // reopen limitation. No production rows are read or written.
@@ -128,7 +188,7 @@ test("MySQL: list/count/export agree across pages and author filters", { skip: !
   const connection = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME, password: process.env.DB_PASSWORD?.replace(/^(["'])(.*)\1$/, "$2"), database: process.env.DB_DATABASE, connectTimeout: 10000 });
   const schemas = {
     users: "id INT, name VARCHAR(255), email VARCHAR(255), first_name VARCHAR(255), last_name VARCHAR(255), access INT, mailing INT NULL, email_verified_at DATETIME NULL, created_at DATETIME, google_id VARCHAR(255), company_name VARCHAR(255), city VARCHAR(255), country VARCHAR(255), subscription_id VARCHAR(255), last_payment_id VARCHAR(255), referred_by_campaign VARCHAR(255)",
-    subscription_systems: "id INT, buyer_id INT, author_id INT, status INT, ends_at DATETIME NULL, paddle_billing_period_ends_at DATETIME NULL, `system` VARCHAR(50), plan VARCHAR(50), paddle_product_name VARCHAR(255), paddle_price_id VARCHAR(255), subscription_id VARCHAR(255), payment_id VARCHAR(255)",
+    subscription_systems: "id INT, buyer_id INT, author_id INT, status INT, ends_at DATETIME NULL, paddle_billing_period_ends_at DATETIME NULL, `system` VARCHAR(50), plan VARCHAR(50), paddle_product_name VARCHAR(255), paddle_price_id VARCHAR(255), subscription_id VARCHAR(255), payment_id VARCHAR(255), scheduled_change_action VARCHAR(50)",
     sold_items: "id INT, buyer_id INT, author_id INT, item_id INT, status INT, `system` VARCHAR(50), arguments JSON, purchase_code VARCHAR(255)",
     cep_devices: "id INT, user_id INT, client VARCHAR(50), name VARCHAR(255), ip VARCHAR(50), user_fingerprint TEXT, created_at DATETIME, last_seen_at DATETIME NULL, revoked_at DATETIME NULL",
   };
@@ -153,8 +213,10 @@ test("MySQL: list/count/export agree across pages and author filters", { skip: !
     ],
   };
   const tables = [];
+  for (const row of datasets.subscription_systems) row.push(null);
   let serial = 0;
   async function execute(sql, params = []) {
+    sql = sql.sql ?? sql;
     if (sql.includes("cep_client_sessions")) return [[]];
     const references = [];
     const rewritten = sql.replace(/\b(FROM|JOIN)\s+`?(users|subscription_systems|sold_items|cep_devices)`?\b`?/gi, (_, keyword, table) => {
@@ -167,25 +229,17 @@ test("MySQL: list/count/export agree across pages and author filters", { skip: !
       tables.push(name);
       await connection.query(`INSERT INTO \`${name}\` VALUES ?`, [datasets[table]]);
     }
-    // The badge query uses its original table name as a qualifier.
-    const qualified = rewritten.replaceAll("subscription_systems.", `\`${references.find(r => r.table === "subscription_systems")?.name}\`.`);
-    return connection.execute(qualified, params);
+    return connection.execute(rewritten, params);
   }
   const mocks = {
+    ...authorListMocks,
+    "@/lib/generations": { getPageGenerationBalances: async () => new Map() },
     "@/lib/db": { getPool: () => ({ execute }) },
     "@/lib/account-audit": {}, "@/lib/user-generation-credits": {},
     "@/lib/extra-generation-packs": { EXTRA_GEN_PACKS: [], isExtraGenerationsPackPriceId: () => false },
     "@/lib/premiere-gal-paddle-config": { PREMIERE_GAL_AUTHOR_ID: 4141 },
     "@/lib/spunkram-paddle-config": { SPUNKRAM_AUTHOR_ID: 1691, resolveSpunkramSubscriptionTierId: () => null },
-    "@/lib/cep-auth": {}, "@/lib/cep-client-sessions": { CEP_CLIENT_SESSIONS_TABLE: "cep_client_sessions" },
-    "@/lib/cep-device-installs": { listInstallsForDevices: async () => new Map() },
-    "@/lib/cep-device-active-packs": {},
-    "@/lib/cep-error-reports": { countErrorsForDevices: async () => new Map(), listRecentErrorsForDevices: async () => new Map() },
     "@/lib/cep-client-registry": { getCepClientByAuthorId: id => id === 4141 ? { client: "gal", extensionName: "Gal" } : null },
-    "@/lib/cep-entitlements": {}, "@/lib/purchases": {},
-    "@/lib/packages-projects": { listVisiblePackagesProjects: async () => [] },
-    "@/lib/packages-authors-db": { ensurePackagesProjectsTable: async () => {} },
-    "@/lib/cep-presence": { getCepDevicesOnlineMap: async () => new Map() },
     "@/lib/author-subscription-label": { formatAuthorSubscriptionLabel: ({ active }) => active ? "Gal" : null },
   };
   try {
