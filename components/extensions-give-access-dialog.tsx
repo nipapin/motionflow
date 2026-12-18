@@ -458,7 +458,7 @@ export function ExtensionsGiveAccessDialog({
             </div>
           ) : null}
 
-          {access && !accessBusy && <AuthorExtraGenerations key={`${authorId}:${access.user_id}`} authorId={authorId} userId={access.user_id} />}
+          {access && !accessBusy && <AuthorExtraGenerations key={`${authorId}:${access.user_id}`} authorId={authorId} userId={access.user_id} onGranted={onGranted} />}
 
           {(selectedEmail || missingEmail) && !accessBusy ? (
             <>

@@ -18,7 +18,7 @@ const messages: Record<string, string> = {
   INVALID_PACKS: "The selected packs have changed. Reopen the form and select them again.",
 };
 
-export function AuthorBulkGenerations({ authorId, query, disabled }: { authorId: number; query: string; disabled: boolean }) {
+export function AuthorBulkGenerations({ authorId, query, disabled, onGranted }: { authorId: number; query: string; disabled: boolean; onGranted: () => void }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [supported, setSupported] = useState(true);
@@ -74,6 +74,7 @@ export function AuthorBulkGenerations({ authorId, query, disabled }: { authorId:
         setPreview(progress);
         persist(progress);
       } while (!progress.done);
+      onGranted();
       try { localStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
     } catch (error) { setError(error instanceof Error ? error.message : "Could not finish this operation."); }
     finally { pending.current = false; setBusy(false); }

@@ -54,7 +54,10 @@ export async function GET(
     }
     const result = await listExtensionUsersForAuthor({ authorId, q, page, filters, tableView });
     const cfg = getCepClientByAuthorId(authorId);
-    return NextResponse.json({ ...result, credits_supported: Boolean(cfg && !cfg.platformSubscription && cfg.client !== ODIN_CEP_CLIENT) });
+    return NextResponse.json(
+      { ...result, credits_supported: Boolean(cfg && !cfg.platformSubscription && cfg.client !== ODIN_CEP_CLIENT) },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (err) {
     if (isTableQueryError(err)) return NextResponse.json({ error: "Invalid column filters or sorting." }, { status: 400 });
     console.error("[extensions/users GET]", err);

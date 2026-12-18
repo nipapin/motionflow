@@ -495,15 +495,14 @@ function rowIsCreatorPlusAi(r: SubRow): boolean {
   return resolveCreatorTierFromNameToken(token) === "creator_ai";
 }
 
-const GENERATION_SUBSCRIPTION_SQL = `SELECT id, author_id, \`system\`, status, subscription_id, plan, ends_at, created_at,
+const GENERATION_SUBSCRIPTION_SELECT = `SELECT buyer_id, id, author_id, \`system\`, status, subscription_id, plan, ends_at, created_at,
             paddle_product_id, paddle_price_id, paddle_product_name,
             paddle_billing_period_starts_at, paddle_billing_period_ends_at,
             scheduled_change_action, scheduled_change_effective_at,
             scheduled_change_paddle_product_id, scheduled_change_paddle_price_id,
             scheduled_change_paddle_product_name, scheduled_change_plan
-     FROM \`${TABLE}\`
-     WHERE buyer_id = ?
-     ORDER BY id DESC`;
+     FROM \`${TABLE}\``;
+const GENERATION_SUBSCRIPTION_SQL = `${GENERATION_SUBSCRIPTION_SELECT} WHERE buyer_id = ? ORDER BY id DESC`;
 
 function sortSubscriptionRowsByIdDesc(a: SubRow, b: SubRow): number {
   return (Number(b.id) || 0) - (Number(a.id) || 0);
@@ -539,7 +538,22 @@ export async function getMotionflowGenerationContext(
   const [rows] = await pool.execute<SubRow[]>({ sql: GENERATION_SUBSCRIPTION_SQL, dateStrings: true, timezone: "Z" }, [
     userId,
   ]);
+  return generationContextFromRows(rows);
+}
 
+export async function getMotionflowGenerationContexts(userIds: number[]) {
+  const grouped = new Map<number, SubRow[]>(userIds.map(id => [id, []]));
+  if (userIds.length) {
+    const [rows] = await getPool().execute<(SubRow & { buyer_id: number })[]>({
+      sql: `${GENERATION_SUBSCRIPTION_SELECT} WHERE buyer_id IN (${userIds.map(() => "?").join(",")})`,
+      dateStrings: true, timezone: "Z",
+    }, userIds);
+    for (const row of rows) grouped.get(Number(row.buyer_id))?.push(row);
+  }
+  return new Map(userIds.map(id => [id, generationContextFromRows(grouped.get(id)!)]));
+}
+
+function generationContextFromRows(rows: SubRow[]): MotionflowGenerationContext {
   const activeCatalog = rows.filter(
     (r) => rowIsBillableMotionflowSubscription(r) && rowIsActive(r),
   );

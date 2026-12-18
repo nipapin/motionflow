@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/table";
 import { ExtensionsGiveAccessDialog } from "@/components/extensions-give-access-dialog";
 import { AuthorBulkGenerations } from "@/components/author-bulk-generations";
+import type { GenerationBalance } from "@/lib/generations";
 import { cn } from "@/lib/utils";
 import type { CepDeviceError, CepErrorCursor } from "@/lib/cep-error-reports";
 import { DateFilter, FilterSelect, UserCsvExport } from "@/components/user-list-controls";
@@ -96,6 +97,7 @@ type ExtensionUserGroup = {
   online_count?: number;
   devices: ExtensionDevice[];
   acquired_count?: number;
+  generations?: GenerationBalance | null;
   subscription_active?: boolean;
   subscription_label?: string | null;
   subscription_source?: "admin" | "paddle" | "none";
@@ -688,6 +690,7 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const showGenerations = groups.some(group => group.generations !== undefined);
   const packsModalUser = packsUser
     ? (groups.find((g) => g.user_id === packsUser.user_id) ?? packsUser)
     : null;
@@ -757,7 +760,7 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
           Refresh
         </Button>
         <UserCsvExport endpoint={`/api/extensions/${authorId}/users`} params={exportParams} disabled={loading || Boolean(dateError)} />
-        {creditsSupported ? <AuthorBulkGenerations authorId={authorId} query={exportParams.toString()} disabled={loading || Boolean(dateError)} /> : null}
+        {creditsSupported ? <AuthorBulkGenerations authorId={authorId} query={exportParams.toString()} disabled={loading || Boolean(dateError)} onGranted={load} /> : null}
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
@@ -818,6 +821,7 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
               <TableRow>
                 <TableHead className="w-55" data-column="user">User</TableHead>
                 <TableHead className="w-32" data-column="subscription">Subscription</TableHead>
+                {showGenerations && <TableHead data-filterable={false}>Generations left</TableHead>}
                 <TableHead className="w-28" data-column="devices">Devices</TableHead>
                 <TableHead className="w-28" data-column="packs">Packs</TableHead>
                 <TableHead className="w-28" data-column="errors">Errors</TableHead>
@@ -862,6 +866,19 @@ export function ExtensionsUsersList({ authorId }: { authorId: number }) {
                         </span>
                       )}
                     </TableCell>
+                    {showGenerations && (
+                      <TableCell className="whitespace-nowrap tabular-nums">
+                        {group.generations ? (
+                          <>
+                            <p className="text-sm font-semibold">{group.generations.total_generations_left.toLocaleString("en-US")}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {group.generations.hasSubscription ? "Plan" : "Free"} {group.generations.subscription_generations_left.toLocaleString("en-US")}
+                              {" · "}Extra {group.generations.extra_generations_left.toLocaleString("en-US")}
+                            </p>
+                          </>
+                        ) : <span className="text-xs text-muted-foreground">Unavailable</span>}
+                      </TableCell>
+                    )}
                     <TableCell>
                       {group.device_count === 0 ? (
                         <span className="text-xs text-muted-foreground">

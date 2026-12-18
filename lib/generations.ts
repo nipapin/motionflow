@@ -4,6 +4,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
 import {
   getMotionflowGenerationContext,
+  getMotionflowGenerationContexts,
   type MotionflowGenerationContext,
   type MotionflowGenerationPlan,
 } from "@/lib/subscriptions";
@@ -258,6 +259,57 @@ export async function getGenerationsStatus(
     extra_generations_left,
     total_generations_left,
   };
+}
+
+export type GenerationBalance = Pick<GenerationStatus,
+  "subscription_generations_left" | "extra_generations_left" | "total_generations_left" | "hasSubscription"
+>;
+
+/** Read the stored balances for one admin page. Opening Authors must never claim a welcome gift. */
+export async function getPageGenerationBalances(
+  authorId: number,
+  users: { userId: number; subscribed: boolean; limit: number }[],
+): Promise<Map<number, GenerationBalance>> {
+  const balances = new Map<number, GenerationBalance>();
+  if (!users.length) return balances;
+  const platform = authorId === MOTIONFLOW_CREDITS_AUTHOR_ID;
+  const contexts = platform ? await getMotionflowGenerationContexts(users.map(u => u.userId)) : null;
+  const month = utcMonthBounds();
+  const quotas = users.map(({ userId, subscribed, limit }) => {
+    const ctx = contexts?.get(userId);
+    const quota = ctx ? getLimitForPlan(ctx.plan) : { limit, hasSubscription: subscribed };
+    const window = quota.hasSubscription ? (ctx ? resolveUsageWindow(ctx) : month) : null;
+    return { userId, ...quota, window };
+  });
+
+  // One indexed count per account in a single round trip. A null start means lifetime usage.
+  const periods = quotas.map(() => "SELECT ? AS user_id, ? AS starts_at, ? AS ends_at").join(" UNION ALL ");
+  const extraDefault = platform ? "u.extra_generations_count" : "0";
+  const [rows] = await getPool().execute<(RowDataPacket & {
+    user_id: number; used: number; extra_balance: number; subscription_adjustment: number;
+  })[]>(
+    `SELECT u.id AS user_id, COALESCE(c.subscription_adjustment, 0) AS subscription_adjustment,
+            COALESCE(c.extra_balance, ${extraDefault}) AS extra_balance,
+            (SELECT COUNT(*) FROM \`${TABLE}\` g
+              WHERE g.user_id = u.id AND g.author_id = ?
+                AND (p.starts_at IS NULL OR (g.created_at >= p.starts_at AND g.created_at < p.ends_at))) AS used
+     FROM (${periods}) p JOIN users u ON u.id = p.user_id
+     LEFT JOIN user_generation_credits c ON c.user_id = u.id AND c.author_id = ?`,
+    [authorId, ...quotas.flatMap(q => [q.userId, q.window?.start ?? null, q.window?.endExclusive ?? null]), authorId],
+  );
+  const byUser = new Map(rows.map(row => [Number(row.user_id), row]));
+  for (const { userId, limit, hasSubscription } of quotas) {
+    const row = byUser.get(userId);
+    if (!row) continue;
+    const adjustment = platform && hasSubscription ? subscriptionAdjustmentFromRow(row) : 0;
+    const left = Math.max(0, limit + adjustment - Number(row.used));
+    const extra = Number(row.extra_balance ?? 0);
+    balances.set(userId, {
+      hasSubscription, subscription_generations_left: left,
+      extra_generations_left: extra, total_generations_left: left + extra,
+    });
+  }
+  return balances;
 }
 
 export type ConsumeResult =
