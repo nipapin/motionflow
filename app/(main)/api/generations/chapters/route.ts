@@ -255,6 +255,21 @@ const GENERIC_ERROR =
 
 type InputChunk = { text: string; timestamp: [number, number] };
 type Section = { topic: string; time: number };
+type ChapterRange = { min: number; max: number };
+
+function isChapterRange(value: unknown): value is ChapterRange {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const { min, max } = value as Partial<ChapterRange>;
+    return typeof min === "number" && Number.isInteger(min) &&
+        typeof max === "number" && Number.isInteger(max) &&
+        min >= 1 && min <= max && max <= 20;
+}
+
+function chapterCountRule(range: ChapterRange): string {
+    return range.min === range.max
+        ? `Return exactly ${range.min} entries in "sections".`
+        : `Return at least ${range.min} and at most ${range.max} entries in "sections".`;
+}
 
 /** Что генерировать за этот вызов — "all" на первой генерации, остальное на точечный Regenerate. */
 type Target = "all" | "titles" | "chapters" | "description" | "tags";
@@ -331,7 +346,7 @@ function isInputChunk(value: unknown): value is InputChunk {
 
 // system prompt собираем по запрошенным полям — точечный Regenerate не должен
 // тратить токены/контекст модели на части, которые всё равно отбросим
-function systemPromptFor(target: Target, languageName?: string, style: ChapterStyle = "viral"): string {
+function systemPromptFor(target: Target, languageName?: string, style: ChapterStyle = "viral", range?: ChapterRange): string {
     const wantTitles = target === "all" || target === "titles";
     const wantChapters = target === "all" || target === "chapters";
     const wantDescription = target === "all" || target === "description";
@@ -405,8 +420,9 @@ function systemPromptFor(target: Target, languageName?: string, style: ChapterSt
             '"topic" is a short section title, 2-6 words, no trailing punctuation.',
             '"start_index" is the index (from the numbered transcript) of the first sentence of that section.',
             "The first item must have start_index 0. Indices must strictly increase and stay within range.",
-            "Use as many sections as the content naturally calls for — usually 2 to 10 for a typical video.",
-            "Never create a section for every sentence; group by subject, not by sentence.",
+            range ? chapterCountRule(range) : "Use as many sections as the content naturally calls for — usually 2 to 10 for a typical video.",
+            range ? "Cover the full transcript. Group related topics together or split them into meaningful subtopics to meet the count."
+                : "Never create a section for every sentence; group by subject, not by sentence.",
             "",
         );
     }
@@ -544,6 +560,14 @@ export async function POST(req: NextRequest) {
               );
           }
           const target: Target = isTarget(rawTarget) ? rawTarget : "all";
+          const wantChapters = target === "all" || target === "chapters";
+          const requestedRange = wantChapters ? (body as { chapterRange?: unknown }).chapterRange : undefined;
+          if (requestedRange !== undefined && !isChapterRange(requestedRange)) {
+              return NextResponse.json(
+                  { error: "chapterRange requires integer bounds with 1 <= min <= max <= 20." },
+                  { status: 400 },
+              );
+          }
 
           const rawLanguage = (body as { language?: unknown } | null)?.language;
           if (rawLanguage !== undefined && (typeof rawLanguage !== "string" || !LANGUAGE_NAMES[rawLanguage])) {
@@ -577,6 +601,12 @@ export async function POST(req: NextRequest) {
               );
           }
 
+          // Each chapter needs a distinct transcript start. Short clips may have fewer than the requested minimum.
+          const available = new Set(chunks.map(chunk => chunk.timestamp[0])).size;
+          const chapterRange = requestedRange && {
+              min: Math.min(requestedRange.min, available),
+              max: Math.min(requestedRange.max, available),
+          };
           const prompt = buildPrompt(chunks);
           if (prompt.length > MAX_TRANSCRIPT_CHARS) {
               return NextResponse.json(
@@ -632,23 +662,27 @@ export async function POST(req: NextRequest) {
           }
 
           const wantTitles = target === "all" || target === "titles";
-          const wantChapters = target === "all" || target === "chapters";
           const wantDescription = target === "all" || target === "description";
           const wantTags = target === "all" || target === "tags";
           const useViralEditor = style === "viral" && wantTitles;
           const draftInput = {
               prompt,
-              system_instruction: systemPromptFor(target, languageName, style),
+              system_instruction: systemPromptFor(target, languageName, style, chapterRange),
           };
 
           const runOnce = async (retry: boolean): Promise<ChaptersResponse> => {
               let output: unknown;
+              const input = retry && chapterRange ? {
+                  ...draftInput,
+                  system_instruction: draftInput.system_instruction +
+                      "\nCheck the number of distinct valid start indices before returning JSON. " + chapterCountRule(chapterRange),
+              } : draftInput;
               try {
                   output = await replicate.run(CHAPTERS_MODEL, {
                       signal: req.signal,
                       input: wantTitles
-                          ? titleJsonInput(draftInput, retry)
-                          : { ...draftInput, max_output_tokens: wantChapters ? 3072 : 1024 },
+                          ? titleJsonInput(input, retry)
+                          : { ...input, max_output_tokens: wantChapters ? 3072 : 1024 },
                   });
               } catch (err) {
                   console.error("[chapters generation] replicate error:", err);
@@ -677,6 +711,10 @@ export async function POST(req: NextRequest) {
                   if (wantChapters) {
                       const sections = toSections(parsed.sections, chunks);
                       if (!sections.length) throw new Error("empty sections output");
+                      if (chapterRange && (sections.length < chapterRange.min || sections.length > chapterRange.max ||
+                          new Set(sections.map(section => section.time)).size !== sections.length)) {
+                          throw new Error("Chapter count outside the requested range or repeated timestamps");
+                      }
                       result.sections = sections;
                   }
                   if (wantDescription) result.description = toDescription(parsed.description);
