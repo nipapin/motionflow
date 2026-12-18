@@ -320,6 +320,12 @@ async function resolveProjectDetailsUrl(
   return null;
 }
 
+// Project IDs and store item IDs belong to different catalogs. Only unlinked
+// public legacy packs may use their project ID as the purchase identifier.
+function purchaseItemId(project: PackagesProjectDto): number | null {
+  return project.marketplace_item_id ?? (project.admin_only ? null : project.id);
+}
+
 /**
  * Build market packages for a host from `packages_projects` (not marketplace_items).
  */
@@ -343,13 +349,7 @@ export async function buildCepMarketPackages(opts: {
     getPackagesAuthorById(cfg.authorId),
   ]);
   const subscriptionActive = subscription.active;
-  const ownershipLookupIds = projectsRaw.flatMap((p) => {
-    const ids: number[] = [];
-    if (p.marketplace_item_id != null) ids.push(p.marketplace_item_id);
-    // Legacy: some early packs may have used project id as sold_items.item_id.
-    if (!p.admin_only) ids.push(p.id);
-    return ids;
-  });
+  const ownershipLookupIds = projectsRaw.map(purchaseItemId).filter((id): id is number => id != null);
   const ownedIds = await getOwnedItemIdSet(userId, ownershipLookupIds);
   const projects = viewerIsAdmin ? projectsRaw : projectsRaw.filter((project) =>
     !project.admin_only || (project.marketplace_item_id != null && ownedIds.has(project.marketplace_item_id)),
@@ -364,10 +364,8 @@ export async function buildCepMarketPackages(opts: {
     const detailsUrl = detailsUrls[i] ?? null;
     const price = Number(project.price) || 0;
     const isFreePrice = price <= 0;
-    const owned =
-      (project.marketplace_item_id != null &&
-        ownedIds.has(project.marketplace_item_id)) ||
-      (!project.admin_only && ownedIds.has(project.id));
+    const itemId = purchaseItemId(project);
+    const owned = itemId != null && ownedIds.has(itemId);
 
     let action: CepMarketAction;
     if (owned || subscriptionActive) {
@@ -434,15 +432,8 @@ export async function userCanDownloadCepPack(opts: {
 
   if ((Number(project.price) || 0) <= 0) return { ok: true };
 
-  if (
-    project.marketplace_item_id != null &&
-    (await userOwnsItem(userId, project.marketplace_item_id))
-  ) {
-    return { ok: true };
-  }
-
-  // Legacy fallback: early packs may have used project id as sold_items.item_id.
-  if (await userOwnsItem(userId, packId)) return { ok: true };
+  const itemId = purchaseItemId(project);
+  if (itemId != null && await userOwnsItem(userId, itemId)) return { ok: true };
 
   return { ok: false, error: "NOT_OWNED" };
 }
