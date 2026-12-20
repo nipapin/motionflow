@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { isAffiliateAdmin } from "@/lib/affiliate/admin";
-import { getAdminUserById } from "@/lib/admin-users";
 import {
   AdminUserGrantError,
   grantAdminUserPurchase,
@@ -41,19 +40,20 @@ export async function POST(
   }
 
   try {
-    const existing = await getAdminUserById(userId);
-    if (!existing) {
-      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-    }
     const result = await grantAdminUserPurchase({
+      ...parsed.data,
       userId,
-      itemId: parsed.data.itemId,
       adminUserId: session.id,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
-    if (err instanceof AdminUserGrantError && err.code === "ITEM_NOT_FOUND") {
-      return NextResponse.json({ error: "ITEM_NOT_FOUND" }, { status: 404 });
+    if (err instanceof AdminUserGrantError) {
+      if (err.code === "NOT_FOUND" || err.code === "ITEM_NOT_FOUND") {
+        return NextResponse.json({ error: err.code }, { status: 404 });
+      }
+      if (err.code === "LICENSE_UNAVAILABLE") {
+        return NextResponse.json({ error: err.code }, { status: 400 });
+      }
     }
     console.error("[admin/users purchases POST]", err);
     return NextResponse.json({ error: "SERVER_ERROR" }, { status: 500 });

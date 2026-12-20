@@ -12,7 +12,16 @@ import {
 } from "@/lib/admin-author-grants";
 import { PREMIERE_GAL_AUTHOR_ID } from "@/lib/premiere-gal-paddle-config";
 import { SPUNKRAM_AUTHOR_ID } from "@/lib/spunkram-paddle-config";
-import type { AdminUserGrantSubscriptionInput } from "@/lib/validations/admin-users";
+import {
+  COMMERCIAL_LICENSE,
+  PERSONAL_LICENSE,
+  soldLicenseTitle,
+  supportsCommercialLicense,
+} from "@/lib/purchase-display";
+import type {
+  AdminUserGrantPurchaseInput,
+  AdminUserGrantSubscriptionInput,
+} from "@/lib/validations/admin-users";
 import type {
   AdminMarketItemHit,
   AdminUserPurchaseRow,
@@ -121,15 +130,18 @@ export async function listAdminUserPurchases(
     id: number;
     item_id: number;
     item_name: string | null;
+    index_category_slug: string | null;
     author_id: number;
     status: number;
+    license: number;
     system: string | null;
     purchase_code: string | null;
     sold_price: number | null;
     created_at: string | Date | null;
   };
   const [rows] = await pool.execute<Row[]>(
-    `SELECT s.id, s.item_id, i.name AS item_name, s.author_id, s.status, s.\`system\`,
+    `SELECT s.id, s.item_id, i.name AS item_name, i.index_category_slug,
+            s.author_id, s.status, s.license, s.\`system\`,
             s.purchase_code, s.sold_price, s.created_at
        FROM \`${SOLD_TABLE}\` s
        LEFT JOIN \`${marketplaceItemsTable()}\` i ON i.id = s.item_id
@@ -143,6 +155,7 @@ export async function listAdminUserPurchases(
     itemName: r.item_name,
     authorId: Number(r.author_id),
     status: Number(r.status),
+    licenseTitle: soldLicenseTitle({ index_category_slug: r.index_category_slug }, Number(r.license)),
     system: String(r.system ?? ""),
     purchaseCode: r.purchase_code ? String(r.purchase_code) : null,
     soldPrice: Number(r.sold_price ?? 0),
@@ -416,71 +429,101 @@ export async function revokeAdminUserSubscription(opts: {
   };
 }
 
-export async function grantAdminUserPurchase(opts: {
+export async function grantAdminUserPurchase(opts: AdminUserGrantPurchaseInput & {
   userId: number;
-  itemId: number;
   adminUserId: number;
 }): Promise<{ soldItemId: number; restored: boolean; skipped: boolean }> {
-  const pool = getPool();
-  const table = marketplaceItemsTable();
-  type ItemRow = RowDataPacket & { author_id: number };
-  const [[product]] = await pool.execute<ItemRow[]>(
-    `SELECT author_id FROM \`${table}\` WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
-    [opts.itemId],
-  );
-  if (!product) throw new AdminUserGrantError("Item not found", "ITEM_NOT_FOUND");
-
-  type SoldRow = RowDataPacket & {
-    id: number;
-    status: number;
-    system: string | null;
-  };
-  const [existing] = await pool.execute<SoldRow[]>(
-    `SELECT id, status, \`system\`, (${soldItemAccessCondition()}) AS access_active FROM \`${SOLD_TABLE}\`
-      WHERE buyer_id = ? AND item_id = ?
-      ORDER BY id DESC`,
-    [opts.userId, opts.itemId],
-  );
-  const active = existing.find((r) => Number(r.access_active) === 1);
-  if (active) {
-    return { soldItemId: Number(active.id), restored: false, skipped: true };
-  }
-  const revokedAdmin = existing.find(
-    (r) => Number(r.status) === 0 && String(r.system ?? "") === ADMIN_SYSTEM,
-  );
-  if (revokedAdmin) {
-    await pool.execute(
-      `UPDATE \`${SOLD_TABLE}\`
-          SET status = 1, updated_at = NOW()
-        WHERE id = ? AND buyer_id = ?`,
-      [revokedAdmin.id, opts.userId],
+  const { userId, itemId, license, adminUserId } = opts;
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    // Serialize grants for this account, including when it has no purchase rows yet.
+    const [[user]] = await conn.execute<RowDataPacket[]>(
+      "SELECT id FROM users WHERE id = ? FOR UPDATE",
+      [userId],
     );
-    return { soldItemId: Number(revokedAdmin.id), restored: true, skipped: false };
-  }
+    if (!user) throw new AdminUserGrantError("User not found", "NOT_FOUND");
 
-  const paymentId = adminPaymentId();
-  const purchaseCode = crypto.randomBytes(16).toString("hex");
-  const [ins] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO \`${SOLD_TABLE}\`
+    type ItemRow = RowDataPacket & { author_id: number; index_category_slug: string | null };
+    const [[product]] = await conn.execute<ItemRow[]>(
+      `SELECT author_id, index_category_slug FROM \`${marketplaceItemsTable()}\`
+        WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      [itemId],
+    );
+    if (!product) throw new AdminUserGrantError("Item not found", "ITEM_NOT_FOUND");
+    if (license === COMMERCIAL_LICENSE && !supportsCommercialLicense(product.index_category_slug)) {
+      throw new AdminUserGrantError("License unavailable for this item", "LICENSE_UNAVAILABLE");
+    }
+
+    type SoldRow = RowDataPacket & {
+      id: number;
+      status: number;
+      system: string | null;
+      license: number;
+      access_active: number;
+    };
+    const [existing] = await conn.execute<SoldRow[]>(
+      `SELECT id, status, \`system\`, license, (${soldItemAccessCondition()}) AS access_active
+        FROM \`${SOLD_TABLE}\`
+        WHERE buyer_id = ? AND item_id = ?
+        ORDER BY id DESC
+        FOR UPDATE`,
+      [userId, itemId],
+    );
+    const active = existing.find(
+      (row) => Number(row.access_active) === 1
+        && (license === PERSONAL_LICENSE || Number(row.license) === license),
+    );
+    if (active) {
+      await conn.commit();
+      return { soldItemId: Number(active.id), restored: false, skipped: true };
+    }
+    const revokedAdmin = existing.find(
+      (row) => Number(row.status) === 0 && row.system === ADMIN_SYSTEM
+        && Number(row.license) === license,
+    );
+    if (revokedAdmin) {
+      await conn.execute(
+        `UPDATE \`${SOLD_TABLE}\`
+          SET status = 1, updated_at = NOW()
+          WHERE id = ? AND buyer_id = ?`,
+        [revokedAdmin.id, userId],
+      );
+      await conn.commit();
+      return { soldItemId: Number(revokedAdmin.id), restored: true, skipped: false };
+    }
+
+    const paymentId = adminPaymentId();
+    const purchaseCode = crypto.randomBytes(16).toString("hex");
+    const [ins] = await conn.execute<ResultSetHeader>(
+      `INSERT INTO \`${SOLD_TABLE}\`
        (buyer_id, author_id, item_id, status, payment_id,
         sold_price, sold_summary, sold_net, license, qty, \`system\`, system_tax,
         arguments, platform_earn, purchase_code, author_earn,
         created_at, updated_at)
-     VALUES (?, ?, ?, 1, ?, 0, 0, 0, 1, 1, ?, 0, ?, 0, ?, 0, NOW(), NOW())`,
-    [
-      opts.userId,
-      product.author_id,
-      opts.itemId,
-      paymentId,
-      ADMIN_SYSTEM,
-      JSON.stringify({
-        source: "admin_grant",
-        admin_user_id: opts.adminUserId,
-      }),
-      purchaseCode,
-    ],
-  );
-  return { soldItemId: Number(ins.insertId), restored: false, skipped: false };
+       VALUES (?, ?, ?, 1, ?, 0, 0, 0, ?, 1, ?, 0, ?, 0, ?, 0, NOW(), NOW())`,
+      [
+        userId,
+        product.author_id,
+        itemId,
+        paymentId,
+        license,
+        ADMIN_SYSTEM,
+        JSON.stringify({
+          source: "admin_grant",
+          admin_user_id: adminUserId,
+        }),
+        purchaseCode,
+      ],
+    );
+    await conn.commit();
+    return { soldItemId: Number(ins.insertId), restored: false, skipped: false };
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function revokeAdminUserPurchase(opts: {

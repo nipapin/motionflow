@@ -20,6 +20,12 @@ import {
   formatAdminDate,
   subscriptionStatusLabel,
 } from "@/lib/admin-users-shared";
+import {
+  COMMERCIAL_LICENSE,
+  PERSONAL_LICENSE,
+  supportsCommercialLicense,
+} from "@/lib/purchase-display";
+import type { AdminUserGrantPurchaseInput } from "@/lib/validations/admin-users";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,6 +112,8 @@ export const AdminUserEntitlements = forwardRef<
   const [itemHits, setItemHits] = useState<AdminMarketItemHit[]>([]);
   const [itemBusy, setItemBusy] = useState(false);
   const [selectedItem, setSelectedItem] = useState<AdminMarketItemHit | null>(null);
+  const [purchaseLicense, setPurchaseLicense] =
+    useState<AdminUserGrantPurchaseInput["license"]>(PERSONAL_LICENSE);
 
   const [pendingRevoke, setPendingRevoke] = useState<
     | { type: "sub"; id: number; system: string; label: string }
@@ -208,21 +216,23 @@ export const AdminUserEntitlements = forwardRef<
     return true;
   };
 
-  const postPurchase = async (item: AdminMarketItemHit): Promise<boolean> => {
+  const postPurchase = async (purchase: AdminUserGrantPurchaseInput): Promise<boolean> => {
     const res = await fetch(`/api/admin/users/${userId}/purchases`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ itemId: item.id }),
+      body: JSON.stringify(purchase),
     });
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
     };
     if (!res.ok) {
-      setError(
-        data.error === "ITEM_NOT_FOUND"
-          ? "Item not found"
-          : (data.error ?? "Could not grant purchase"),
-      );
+      if (data.error === "ITEM_NOT_FOUND") {
+        setError("Item not found");
+      } else if (data.error === "LICENSE_UNAVAILABLE") {
+        setError("This item does not offer a commercial license.");
+      } else {
+        setError(data.error ?? "Could not grant purchase");
+      }
       return false;
     }
     return true;
@@ -240,7 +250,7 @@ export const AdminUserEntitlements = forwardRef<
         setPendingSub(null);
       }
       if (item) {
-        const ok = await postPurchase(item);
+        const ok = await postPurchase({ itemId: item.id, license: purchaseLicense });
         if (!ok) return false;
         setSelectedItem(null);
         setItemDraft("");
@@ -252,7 +262,7 @@ export const AdminUserEntitlements = forwardRef<
       setError("Network error. Try again.");
       return false;
     }
-  }, [pendingSub, selectedItem, userId, onChanged]);
+  }, [pendingSub, selectedItem, purchaseLicense, userId, onChanged]);
 
   useImperativeHandle(ref, () => ({ applyPending }), [applyPending]);
 
@@ -539,6 +549,7 @@ export const AdminUserEntitlements = forwardRef<
                   className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-foreground/5 disabled:opacity-50"
                   onClick={() => {
                     setSelectedItem(hit);
+                    setPurchaseLicense(PERSONAL_LICENSE);
                     setItemDraft(`${hit.id} · ${hit.name}`);
                   }}
                 >
@@ -559,6 +570,24 @@ export const AdminUserEntitlements = forwardRef<
               <span className="font-medium">{selectedItem.name}</span>{" "}
               <span className="text-muted-foreground">#{selectedItem.id}</span>
             </p>
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              License
+              <select
+                className="h-9 rounded-md border border-input bg-background px-2 text-foreground"
+                value={purchaseLicense}
+                onChange={(e) => setPurchaseLicense(
+                  Number(e.currentTarget.value) === COMMERCIAL_LICENSE
+                    ? COMMERCIAL_LICENSE
+                    : PERSONAL_LICENSE,
+                )}
+                disabled={disabled}
+              >
+                <option value={PERSONAL_LICENSE}>Personal License</option>
+                {supportsCommercialLicense(selectedItem.slug) && (
+                  <option value={COMMERCIAL_LICENSE}>Commercial License</option>
+                )}
+              </select>
+            </label>
             <Button
               type="button"
               variant="ghost"
@@ -580,6 +609,7 @@ export const AdminUserEntitlements = forwardRef<
         <TableHeader>
           <TableRow>
             <TableHead>Item</TableHead>
+            <TableHead>License</TableHead>
             <TableHead>Code</TableHead>
             <TableHead>Source</TableHead>
             <TableHead>Status</TableHead>
@@ -590,7 +620,7 @@ export const AdminUserEntitlements = forwardRef<
         <TableBody>
           {purchases.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={6} className="text-sm text-muted-foreground">
+              <TableCell colSpan={7} className="text-sm text-muted-foreground">
                 No purchases.
               </TableCell>
             </TableRow>
@@ -605,6 +635,7 @@ export const AdminUserEntitlements = forwardRef<
                     <p className="font-medium">{row.itemName ?? `Item #${row.itemId}`}</p>
                     <p className="text-xs text-muted-foreground">Purchase #{row.id} · Item #{row.itemId}</p>
                   </TableCell>
+                  <TableCell className="text-sm">{row.licenseTitle}</TableCell>
                   <TableCell className="font-mono text-xs text-muted-foreground">
                     {purchaseCode ? (
                       <div className="flex items-center gap-2">

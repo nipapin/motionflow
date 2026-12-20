@@ -1,4 +1,5 @@
-import type { Product } from "@/lib/product-types";
+export const PERSONAL_LICENSE = 1;
+export const COMMERCIAL_LICENSE = 3;
 
 /**
  * Mirrors Laravel `config('aniom.marketplace.licenses')` and
@@ -6,8 +7,8 @@ import type { Product } from "@/lib/product-types";
  */
 const LICENSES_BY_ITEM_TYPE = {
   template: {
-    1: "Personal License",
-    3: "Commercial License",
+    [PERSONAL_LICENSE]: "Personal License",
+    [COMMERCIAL_LICENSE]: "Commercial License",
     10: "Multi-Reseller License",
   },
   audio: {
@@ -37,18 +38,25 @@ const INDEX_CATEGORY_SLUG_TO_LICENSE_TYPE: Record<string, ItemLicenseType> = {
   // illustrator: "template",
 };
 
-function licenseTypeForProduct(product: Product | null): ItemLicenseType {
-  const slug = product?.index_category_slug?.toLowerCase() ?? "";
+function licenseTypeForCategory(categorySlug: string | null): ItemLicenseType {
+  const slug = categorySlug?.toLowerCase() ?? "";
   return INDEX_CATEGORY_SLUG_TO_LICENSE_TYPE[slug] ?? "template";
+}
+
+export function supportsCommercialLicense(categorySlug: string | null): boolean {
+  return licenseTypeForCategory(categorySlug) === "template";
 }
 
 /**
  * Same as Laravel `UserPagesController::purchasesPage`:
  * `isset($key->select_licenses[$key->license]) ? ... : 'Undefined License'`
  */
-export function soldLicenseTitle(product: Product | null, license: number): string {
+export function soldLicenseTitle(
+  product: { index_category_slug: string | null } | null,
+  license: number,
+): string {
   if (!Number.isFinite(license)) return "Undefined License";
-  const type = licenseTypeForProduct(product);
+  const type = licenseTypeForCategory(product?.index_category_slug ?? null);
   const map = LICENSES_BY_ITEM_TYPE[type] as Record<number, string>;
   const title = map[license];
   return title ?? "Undefined License";

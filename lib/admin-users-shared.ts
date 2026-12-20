@@ -196,6 +196,7 @@ export type AdminUserPurchaseRow = {
   itemName: string | null;
   authorId: number;
   status: number;
+  licenseTitle: string;
   system: string;
   purchaseCode: string | null;
   soldPrice: number;

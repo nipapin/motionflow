@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMMERCIAL_LICENSE, PERSONAL_LICENSE } from "@/lib/purchase-display";
 import { profileNameSchema } from "@/lib/validations/profile";
 
 export const adminUserPatchSchema = z
@@ -49,8 +50,12 @@ export type AdminUserGrantSubscriptionInput = z.infer<
 export const adminUserGrantPurchaseSchema = z
   .object({
     itemId: z.coerce.number().int().positive(),
+    license: z.union([z.literal(PERSONAL_LICENSE), z.literal(COMMERCIAL_LICENSE)])
+      .default(PERSONAL_LICENSE),
   })
   .strict();
+
+export type AdminUserGrantPurchaseInput = z.infer<typeof adminUserGrantPurchaseSchema>;
 
 const transferPurchaseFields = {
   // sold_items.buyer_id is a signed INT in the shared database.
