@@ -60,7 +60,7 @@ export const faqGroups: { title: string; items: Question[] }[] = [
       {
         question: "Is there a commercial license?",
         answer: [
-          "Yes. All projects can be used in commercial videos, ads and client work without any additional royalties.",
+          "Yes. Spunkram subscriptions include a commercial license. For a one-time purchase, your rights depend on the license you select at checkout. Choose **Personal** for non-commercial projects or **Commercial** for paid client work and monetized content.",
         ],
       },
     ],

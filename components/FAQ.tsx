@@ -69,7 +69,13 @@ export function FAQ() {
                   </h3>
                   <div id={`faq-answer-${i}`} hidden={!expanded}>
                     <div className="space-y-4 pb-6 text-[15px] leading-relaxed text-muted">
-                      {answer.map(line => <p key={line}>{t(line)}</p>)}
+                      {answer.map(line => (
+                        <p key={line}>
+                          {t(line).split("**").map((part, index) =>
+                            index % 2 ? <strong key={index} className="text-foreground">{part}</strong> : part
+                          )}
+                        </p>
+                      ))}
                       {expanded && image && (
                         <a href={`/spunkram/faq/${image.file}.webp`} target="_blank" rel="noopener noreferrer" className="block max-w-lg cursor-zoom-in">
                           <Image
