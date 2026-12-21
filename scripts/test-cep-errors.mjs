@@ -226,7 +226,7 @@ test("distinct clients, codes and hosts still alert, and anonymous traffic canno
   for (const change of [{}, { client: "gal-cep" }, { error_code: "LIBRARY_IO" }, { host: { appId: "AEFT", appVersion: "26" } }])
     assert.equal((await f.report(change)).delivered, true);
   assert.equal((await f.report({ severity: "warning" })).reason, "severity_filtered");
-  assert.equal(f.saved.length, 5);
+  assert.equal(f.saved.length, 4);
   assert.equal(f.sent.length, 5);
 });
 
@@ -240,4 +240,27 @@ for (const offline of [false, true]) test("failed sends can retry and successful
   assert.equal((await f.report()).reason, "duplicate_alert");
   assert.equal(f.saved.length, 3);
   assert.equal(f.sent.length, 2);
+});
+
+test("legacy background events never reach storage, cooldowns or Telegram", async () => {
+  const f = supportFixture();
+  const failure = { error: "Could not check the Adobe host. Close any open Adobe dialog and click Try again." };
+  for (const action of ["plugins.check", "host.startup", "auth.refresh_profile", "auth.refresh_market",
+    "gal.effects.catalog", "uncaught", "unhandledrejection", "pack.auto_retry", "other.check"]) {
+    assert.equal((await f.report({ ...failure, action })).reason, "background_action");
+  }
+  await f.report({ action: "pack.install", extra: { sourcePath: "temp.zip" } });
+  assert.deepEqual([f.saved.length, f.sent.length, f.keys.size], [0, 0, 0]);
+  assert.equal((await f.report({ ...failure, action: "pack.apply_item" })).delivered, true);
+  assert.equal((await f.report({ action: "pack.install", error: "ENOSPC" })).delivered, true);
+  assert.equal(f.saved.length, 2);
+});
+
+test("Adobe action filtering keeps the existing behavior for other clients", async () => {
+  const f = supportFixture();
+  for (const client of ["spunkram-cep", "gal-cep", "odin-cep"]) {
+    assert.equal((await f.report({ client, action: "host.startup" })).persisted, false);
+    assert.equal((await f.report({ client, action: "footage.download", error: "ENOTFOUND" })).delivered, true);
+  }
+  assert.equal((await f.report({ client: "motionflow-davinci", action: "uncaught" })).delivered, true);
 });

@@ -544,9 +544,10 @@ Migration: `db/migrations/2026_08_29_cep_device_active_packs.sql`.
 `POST /api/cep/support/report` — CEP error observer.
 
 - Accepts registered CEP clients (e.g. `spunkram-cep`, `motionflow-davinci`).
+- For Adobe clients (`spunkram-cep`, `gal-cep`, `odin-cep`), only final errors from explicit user actions reach storage or Telegram. Keep `USER_ACTIONS` in the route aligned with `motionflow-omni/src/js/lib/support/error-observer.ts`. Startup, checks, intermediate installer exceptions, unscoped errors and unrecognized actions return 202 with `persisted: false` and `delivered: false`.
 - When `Authorization: Bearer mfcep_…` is present, the report is persisted to `cep_error_reports` (linked to `user_id` + `device_id`) for the Extensions Users admin list.
 - Without Bearer: still accepted; Telegram for `severity: "error"` only; no DB row.
-- `severity: "warning" | "info"`: accepted (and persisted if authenticated); Telegram is skipped.
+- Warnings and informational reports skip Telegram. Only authenticated clients outside the Adobe filter can persist them.
 
 Migration: `db/migrations/2026_08_29_cep_error_reports.sql`.
 

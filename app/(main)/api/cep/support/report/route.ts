@@ -350,10 +350,26 @@ function formatTelegramMessage(
   return lines.join("\n");
 }
 
+// Older Adobe panels report probes and unscoped exceptions. Only accept terminal
+// operations from motionflow-omni's USER_ACTIONS, regardless of the error code.
+const adobeClients = new Set(["spunkram-cep", "gal-cep", "odin-cep"]);
+const USER_ACTIONS = new Set([
+  "auth.device_start", "auth.login", "auth.logout", "auth.switch_account", "auth.remove_account", "auth.revoke",
+  "pack.download", "pack.install", "pack.resolve_item", "pack.apply_item", "pack.apply_full_project",
+  "pack.apply_text_animator", "pack.apply_photo_animator", "pack.apply_design", "pack.save_design",
+  "footage.download", "footage.import",
+  "captions.transcribe", "captions.place", "captions.write", "captions.highlight",
+  "captions.import", "captions.export", "captions.load", "captions.repair",
+  "chapters.generate", "chapters.regenerate_titles", "chapters.regenerate_chapters",
+  "chapters.regenerate_description", "chapters.regenerate_tags", "chapters.add_markers",
+  "silence.remove", "jumpcut.run", "voiceover.generate", "voiceover.download", "voiceover.copy", "voiceover.import",
+  "plugins.install",
+]);
+
 /**
  * POST /api/cep/support/report — CEP error observer.
  * Persists to cep_error_reports when Bearer is present; Telegram for severity "error".
- * warning/info accepted as no-op for Telegram (still persisted when authenticated).
+ * Adobe panels only persist errors from explicit user operations.
  */
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
@@ -379,6 +395,17 @@ export async function POST(req: NextRequest) {
           message: "Missing or invalid report fields",
         },
         { status: 400, headers: CORS_HEADERS },
+      );
+    }
+
+    // Older installers also sent an intermediate exception before the download
+    // manager had finished recovery. Only the manager knows the final outcome.
+    const intermediateInstall = report.action === "pack.install" && typeof report.extra?.sourcePath === "string";
+    if (adobeClients.has(report.client) &&
+        (report.severity !== "error" || !USER_ACTIONS.has(report.action) || intermediateInstall)) {
+      return NextResponse.json(
+        { ok: true, delivered: false, persisted: false, reason: report.severity === "error" ? "background_action" : "severity_filtered" },
+        { status: 202, headers: CORS_HEADERS },
       );
     }
 
