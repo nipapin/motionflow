@@ -1,0 +1,63 @@
+name: Motion Flow SSH delivery
+on:
+  # Direct runs only exercise the authenticated connection. No artifact or restart.
+  workflow_dispatch:
+    inputs:
+      check_both:
+        description: Check a second runner even if the first connects
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      release_id:
+        required: true
+        type: string
+    secrets:
+      DEPLOY_HOST:
+        required: true
+      DEPLOY_SSH_KEY:
+        required: true
+      DEPLOY_KNOWN_HOSTS:
+        required: true
+permissions:
+  contents: read
+jobs:
+  primary:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment: production
+    outputs:
+      retry: ${{ steps.delivery.outputs.retry }}
+    steps: &delivery
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test SSH failure handling without credentials
+        if: inputs.release_id == ''
+        run: bash scripts/test-ci-ssh.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.release_id != ''
+        with:
+          name: motionflow-${{ inputs.release_id }}
+          path: release-artifacts
+      - name: Connect and deliver only when called with a release
+        id: delivery
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          if [[ -z "$RELEASE_ID" ]]; then
+            bash deploy/ci-ssh.sh check
+          else
+            bash deploy/ci-ssh.sh deploy
+          fi
+  fallback:
+    needs: primary
+    if: needs.primary.outputs.retry == 'true' || (inputs.release_id == '' && inputs.check_both)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment: production
+    steps: *delivery

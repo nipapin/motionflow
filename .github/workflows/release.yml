@@ -73,6 +73,7 @@ jobs:
       - name: Check deployment scripts and build
         run: |
           for script in deploy/install-release.sh deploy/ci-ssh.sh; do bash -n "$script"; done
+          bash scripts/test-ci-ssh.sh
           node scripts/test-ci-notifications.mjs
           node scripts/test-ci-installer.mjs
           node --test scripts/test-web-sessions.mjs
@@ -104,32 +105,13 @@ jobs:
   deploy:
     needs: build
     if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    environment: production
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: motionflow-${{ needs.build.outputs.release_id }}
-          path: release-artifacts
-      - name: Update Telegram message before deployment
-        continue-on-error: true
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          NOTIFY_STATUS: deploying
-        run: bash deploy/ci-ssh.sh notify
-      - name: Deliver release without building on VPS
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          RELEASE_ID: ${{ needs.build.outputs.release_id }}
-        run: bash deploy/ci-ssh.sh deploy
+    uses: ./.github/workflows/ssh-delivery.yml
+    with:
+      release_id: ${{ needs.build.outputs.release_id }}
+    secrets:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
   accounting:
     if: github.event_name == 'workflow_dispatch' && inputs.accounting_operation != 'none'
     runs-on: ubuntu-22.04
