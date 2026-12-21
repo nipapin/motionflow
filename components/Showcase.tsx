@@ -3,6 +3,7 @@
 import { SpunkramText, useSpunkramLanguage } from "@/components/spunkram-language";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { howToUseYouTubeId } from "@/lib/data";
 import { Lock } from "lucide-react";
 
 type TabId = "all-in-one" | "one-click" | "drag-drop" | "customize" | "resize";
@@ -413,7 +414,6 @@ export function Showcase() {
   const { t } = useSpunkramLanguage();
   const [active, setActive] = useState<TabId>("all-in-one");
   const [aiToolsActive, setAiToolsActive] = useState<AiToolsTabId>("auto-subtitles");
-  const howToUseYouTubeId = "der7N5SHVDQ";
 
   return (
     <section id="features" className="relative py-20">

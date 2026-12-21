@@ -159,9 +159,9 @@ export default async function HomePage({
         <Hero extensionVersion={extensionRelease?.version} />
         <Projects projects={projects} />
         <Showcase />
+        <FAQ />
         <Pricing currentPlan={currentPlan} libraryOfferPercent={offer?.percent} />
         <Testimonials />
-        <FAQ />
         <Contact />
         {resolveProject && <OtherProjects project={resolveProject} />}
       </main>
