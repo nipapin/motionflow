@@ -1,21 +1,17 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth/get-session-user";
 import { sendGhlEvent } from "@/lib/ghl-forwarder";
 
-const DOWNLOAD_FILES: Record<string, string> = {
-  windows: "https://cdn.motionflow.pro/public/downloads/galtoolkit/galtoolkit-windows-installer.exe",
-  mac: "https://cdn.motionflow.pro/public/downloads/galtoolkit/galtoolkit-mac-installer.dmg",
-};
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-/**
- * Port of Laravel `PremieregalController::download()`. Requires auth so we can
- * report first/last name + email to GoHighLevel. The installers are ~80-180MB,
- * so we redirect to the CDN copy instead of streaming them through Next.js.
- */
+const macInstaller = "https://cdn.motionflow.pro/public/downloads/galtoolkit/galtoolkit-mac-installer.dmg";
+
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ platform: string }> }) {
   const { platform } = await params;
-  const fileUrl = DOWNLOAD_FILES[platform];
-  if (!fileUrl) {
+  if (platform !== "windows" && platform !== "mac") {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
@@ -35,5 +31,14 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ pla
     currency: null,
   });
 
-  return NextResponse.redirect(fileUrl);
+  if (platform === "mac") return NextResponse.redirect(macInstaller);
+
+  const content = await readFile(path.join(process.cwd(), "private-assets", "gal", "GalToolkitMAXInstaller.exe"));
+  return new Response(content, { headers: {
+    "Content-Type": "application/octet-stream",
+    "Content-Disposition": 'attachment; filename="galtoolkit-windows-installer.exe"',
+    "Content-Length": String(content.length),
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  } });
 }
