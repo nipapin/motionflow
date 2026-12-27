@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   parseDeviceId,
   resolveCepBearerUser,
-  revokeDevice,
+  revokeDeviceForBearer,
 } from "@/lib/cep-auth";
 
 export const runtime = "nodejs";
@@ -15,7 +15,8 @@ export const runtime = "nodejs";
  */
 export async function POST(req: NextRequest) {
   try {
-    const user = await resolveCepBearerUser(req.headers.get("authorization"));
+    const authorization = req.headers.get("authorization");
+    const user = await resolveCepBearerUser(authorization);
     if (!user) {
       return NextResponse.json(
         { error: "UNAUTHORIZED", message: "Invalid or revoked token" },
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
 
     const body = (await req.json().catch(() => ({}))) as {
       device_id?: unknown;
+      reason?: unknown;
     };
     const deviceId = parseDeviceId(body.device_id);
     if (!deviceId) {
@@ -34,16 +36,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const revoked = await revokeDevice(user.id, deviceId);
-    if (!revoked) {
+    const result = await revokeDeviceForBearer(user, authorization, deviceId, body.reason);
+    if (!result.ok && result.error === "UNAUTHORIZED") {
+      return NextResponse.json(
+        { error: "UNAUTHORIZED", message: "Invalid or revoked token" },
+        { status: 401 },
+      );
+    }
+    if (!result.ok) {
       return NextResponse.json(
         { error: "INVALID_DEVICE", message: "Device not found" },
         { status: 404 },
       );
     }
     return NextResponse.json({ ok: true });
-  } catch (err) {
-    console.error("[cep/devices/revoke]", err);
+  } catch {
+    console.error("[cep/devices/revoke] request failed");
     return NextResponse.json(
       { error: "SERVER_ERROR", message: "Could not revoke device" },
       { status: 500 },

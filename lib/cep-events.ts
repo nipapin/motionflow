@@ -77,7 +77,7 @@ export async function publishCepExtensionUpdate(
   }
 }
 
-/** Fan-out immediate device revoke so open WS sockets are kicked. */
+/** Invalidate old sockets after a device change has been committed. */
 export const CEP_DEVICE_CHANNEL = "cep:device";
 
 export type CepDeviceRevokedPayload = {
@@ -87,23 +87,42 @@ export type CepDeviceRevokedPayload = {
   ts: number;
 };
 
-export async function publishCepDeviceRevoked(opts: {
-  userId: number;
-  deviceId: number;
-}): Promise<void> {
+type CepDeviceRotatedPayload = {
+  type: "device.rotated";
+  device_id: number;
+  ts: number;
+};
+
+async function publishDeviceChange(
+  event: CepDeviceRevokedPayload | CepDeviceRotatedPayload,
+): Promise<void> {
   try {
     const redis = getRedis();
     await redis.connect().catch(() => {});
-    const payload: CepDeviceRevokedPayload = {
-      type: "device.revoked",
-      user_id: opts.userId,
-      device_id: opts.deviceId,
-      ts: Date.now(),
-    };
-    await redis.publish(CEP_DEVICE_CHANNEL, JSON.stringify(payload));
-  } catch (err) {
-    console.warn("[cep-events] device revoked publish failed", err);
+    await redis.publish(CEP_DEVICE_CHANNEL, JSON.stringify(event));
+  } catch {
+    console.warn("[cep-events] publish failed", event.type, event.device_id);
   }
+}
+
+export function publishCepDeviceRevoked(opts: {
+  userId: number;
+  deviceId: number;
+}): Promise<void> {
+  return publishDeviceChange({
+    type: "device.revoked",
+    user_id: opts.userId,
+    device_id: opts.deviceId,
+    ts: Date.now(),
+  });
+}
+
+export function publishCepDeviceRotated(opts: { deviceId: number }): Promise<void> {
+  return publishDeviceChange({
+    type: "device.rotated",
+    device_id: opts.deviceId,
+    ts: Date.now(),
+  });
 }
 
 export function packSlug(name: string): string {

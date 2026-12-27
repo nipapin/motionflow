@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { compileTestFixture } from "./lib/test-fixture-runtime.mjs";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
 const { NextRequest } = require("next/server");
-const root = path.resolve(new URL("../", import.meta.url).pathname);
+const root = fileURLToPath(new URL("../", import.meta.url));
 function loader(mocks) {
   const cache = new Map();
   function load(id) {
@@ -28,7 +29,8 @@ const user = { id: 17, name: "fixture", email: "fixture@example.test", deviceId:
 function fixture(rows, { auth = "cookie", platform = true } = {}) {
   const authorSubscription = { active: true, plan: "author-monthly", status: "active", renews_at: "2099-09-15T10:00:00Z" };
   const load = loader({
-    "@/lib/db": { getPool: () => ({ execute: async (options, params) => {
+    "@/lib/cep-author-permissions": { getCepAuthorPermissions: async () => ({}) },
+    "@/lib/db": { isTransientDbError: () => false, getPool: () => ({ execute: async (options, params) => {
       assert.equal(options.dateStrings, true);
       assert.equal(options.timezone, "Z");
       assert.deepEqual(params, [user.id]);
@@ -111,6 +113,53 @@ test("anonymous subscription status and invalid CEP authentication remain compat
   assert.deepEqual(await (await f.status()).json(), { active: false, authenticated: false });
   assert.equal((await f.cep()).status, 401);
 });
+
+test("a hung CEP lookup returns 503 inside the panel timeout, even if it eventually returns no user", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = Promise.withResolvers();
+  const load = loader({
+    "@/lib/cep-auth": { resolveCepBearerUser: () => pending.promise },
+    "@/lib/db": { isTransientDbError: error => error.code === "ETIMEDOUT" },
+    "@/lib/cep-author-permissions": {}, "@/lib/cep-client-registry": {},
+    "@/lib/cep-entitlements": {}, "@/lib/generations": {}, "@/lib/subscriptions": {},
+  });
+  const route = load("@/app/(main)/api/cep/me/route");
+  const request = new NextRequest("http://localhost/api/cep/me");
+  const started = performance.now();
+  t.mock.method(performance, "now", () => started + elapsed);
+  let elapsed = 0;
+  const response = route.GET(request);
+  elapsed = 16_000;
+  t.mock.timers.tick(elapsed);
+  assert.equal((await response).status, 503);
+  pending.resolve(null);
+});
+
+for (const code of ["ER_CON_COUNT_ERROR", "ER_TOO_MANY_USER_CONNECTIONS", "ER_LOCK_WAIT_TIMEOUT", "ER_LOCK_DEADLOCK", "ECONNRESET", "ER_BAD_FIELD_ERROR"]) {
+  test("CEP profile never confuses " + code + " with an invalid login", async () => {
+    let attempts = 0;
+    const load = loader({
+      "node:timers/promises": { setTimeout: async () => {} },
+      "@/lib/cep-auth": { async resolveCepBearerUser() {
+        attempts++;
+        throw Object.assign(new Error("db fixture"), { code });
+      } },
+      "@/lib/db": { isTransientDbError: error => error.code === "ECONNRESET" },
+      "@/lib/cep-author-permissions": {}, "@/lib/cep-client-registry": {},
+      "@/lib/cep-entitlements": {}, "@/lib/generations": {}, "@/lib/subscriptions": {},
+    });
+    const route = load("@/app/(main)/api/cep/me/route");
+    const response = await route.GET(new NextRequest("http://localhost/api/cep/me"));
+    const retry = code !== "ER_BAD_FIELD_ERROR";
+    assert.equal(response.status, retry ? 503 : 500);
+    assert.equal(attempts, retry ? 6 : 1);
+    if (retry) {
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      assert.equal(response.headers.get("Retry-After"), "5");
+    }
+    assert.equal((await response.json()).error, retry ? "SERVICE_UNAVAILABLE" : "SERVER_ERROR");
+  });
+}
 test("UTC date serialization respects offsets and never substitutes now", () => {
   const { subscriptionDateToIso: iso } = fixture([]).service;
   assert.equal(iso("2099-11-29 00:00:00"), "2099-11-29T00:00:00.000Z");

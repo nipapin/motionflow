@@ -1,7 +1,8 @@
 import "server-only";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
-import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "@/lib/db";
+import { publishCepDeviceRevoked, publishCepDeviceRotated } from "@/lib/cep-events";
 import {
   findReusableOccupiedDevice,
   parseDeviceFingerprint,
@@ -252,12 +253,11 @@ export type AuthSessionInfo = {
   userId: number | null;
 };
 
-async function fetchSessionByCode(code: string): Promise<SessionRow | null> {
-  await ensureSchema();
-  const pool = getPool();
-  const [rows] = await pool.execute<SessionRow[]>(
+async function fetchSessionByCode(code: string, tx?: PoolConnection): Promise<SessionRow | null> {
+  if (!tx) await ensureSchema();
+  const [rows] = await (tx ?? getPool()).execute<SessionRow[]>(
     `SELECT *, (expires_at < NOW()) AS is_expired
-     FROM \`${SESSIONS_TABLE}\` WHERE code = ? LIMIT 1`,
+     FROM \`${SESSIONS_TABLE}\` WHERE code = ? LIMIT 1${tx ? " FOR UPDATE" : ""}`,
     [code],
   );
   return rows[0] ?? null;
@@ -305,107 +305,118 @@ export type ApproveResult =
   | { ok: true; status: "complete" | "device_limit" }
   | { ok: false; error: "INVALID_CODE" | "CODE_EXPIRED" };
 
+type DeviceChange =
+  | { kind: "rotated"; userId: number; deviceId: number; source: "login"; match: "mac" }
+  | { kind: "revoked"; userId: number; deviceId: number; source: "admin" | "replace_device" }
+  | { kind: "revoked"; userId: number; deviceId: number; source: "cep"; actorDeviceId: number; reason: PanelRevokeReason };
+
+type Notify = (change: DeviceChange) => void;
+
 /**
- * Approve a pending login session as the signed-in web user: create (or
- * refresh) the CEP device, generate its Bearer token and stash it on the
- * session row for the panel's next poll.
- * If this panel already occupies a seat (same MAC+client, or at the limit the
- * same OS username), completes sign-in so the browser shows success. Only a
- * new occupant (not in the list) gets `device_limit` for the panel picker.
+ * Lock the login code (if applicable), then the user, then mutate their seats.
+ * The user row serializes distinct codes even when the account has no seats.
+ * A failed final transition, including expiry, rolls back the entire change.
  */
+async function mutateDevices<T extends { ok: boolean }>(
+  work: (tx: PoolConnection, notify: Notify) => Promise<T>,
+): Promise<T> {
+  await ensureSchema();
+  const tx = await getPool().getConnection();
+  let change: DeviceChange | undefined;
+  let result: T;
+  try {
+    await tx.beginTransaction();
+    result = await work(tx, (event) => { change = event; });
+    if (result.ok) await tx.commit();
+    else await tx.rollback();
+  } catch (error) {
+    await tx.rollback();
+    throw error;
+  } finally {
+    tx.release();
+  }
+
+  // Never send an event for a rolled-back change, or hold a DB lock for Redis.
+  if (result.ok && change) {
+    console.log("[cep-auth] device change", change);
+    if (change.kind === "rotated") void publishCepDeviceRotated(change);
+    else void publishCepDeviceRevoked(change);
+  }
+  return result;
+}
+
+async function insertDevice(
+  tx: PoolConnection,
+  row: SessionRow,
+  userId: number,
+  hash: string,
+): Promise<number> {
+  const [res] = await tx.execute<ResultSetHeader>(
+    `INSERT INTO \`${DEVICES_TABLE}\`
+       (user_id, token_hash, user_fingerprint, name, ip, client, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+    [userId, hash, row.device_json, parseFingerprint(row.device_json)?.user?.slice(0, 191) ?? null,
+      row.ip, row.client],
+  );
+  return res.insertId;
+}
+
+/** Approve once. Only an exact MAC match may reuse an occupied seat. */
 export async function approveAuthSession(
   code: string,
   userId: number,
   approverIp?: string | null,
 ): Promise<ApproveResult> {
-  const row = await fetchSessionByCode(code);
-  if (!row) return { ok: false, error: "INVALID_CODE" };
-  const status = effectiveStatus(row);
-  if (status === "expired") return { ok: false, error: "CODE_EXPIRED" };
-  if (status !== "pending") return { ok: false, error: "INVALID_CODE" };
-
-  const fingerprint = parseFingerprint(row.device_json);
-  const pool = getPool();
-
-  // Reuse an occupied seat instead of asking the user to kick themselves:
-  // same MAC+client always, and at the limit the same OS username+client
-  // (User B already in the list). User D (not in the list) still gets
-  // device_limit so the panel can pick a slot. Gal and Spunkram stay
-  // independent because rows are filtered by `client`.
-  const occupied = await listActiveDevicesForUserClient(userId, row.client);
-  let existing = findReusableOccupiedDevice(fingerprint, occupied);
-
-  if (!existing) {
-    const activeCount = await countActiveDevices(userId, row.client);
-    if (activeCount >= cepDeviceLimit()) {
-      existing = findReusableOccupiedDevice(fingerprint, occupied, {
-        matchOsUser: true,
-      });
-      if (!existing) {
-        const [upd] = await pool.execute<ResultSetHeader>(
-          `UPDATE \`${SESSIONS_TABLE}\`
-           SET status = 'device_limit', user_id = ?
-           WHERE id = ? AND status = 'pending' AND expires_at >= NOW()`,
-          [userId, row.id],
-        );
-        if (upd.affectedRows === 0) {
-          return { ok: false, error: "CODE_EXPIRED" };
-        }
-        return { ok: true, status: "device_limit" };
-      }
+  return mutateDevices<ApproveResult>(async (tx, notify) => {
+    const row = await fetchSessionByCode(code, tx);
+    if (!row) return { ok: false, error: "INVALID_CODE" };
+    const status = effectiveStatus(row);
+    if (status === "expired") return { ok: false, error: "CODE_EXPIRED" };
+    if (status !== "pending" || !(await loadUserBasic(userId, tx))) {
+      return { ok: false, error: "INVALID_CODE" };
     }
-  }
 
-  const { token, hash } = generateToken();
-  let deviceId: number;
+    const fingerprint = parseFingerprint(row.device_json);
+    const occupied = await listActiveDevicesForUserClient(tx, userId, row.client);
+    const existing = findReusableOccupiedDevice(fingerprint, occupied);
+    if (!existing && occupied.length >= cepDeviceLimit()) {
+      const [upd] = await tx.execute<ResultSetHeader>(
+        `UPDATE \`${SESSIONS_TABLE}\` SET status = 'device_limit', user_id = ?
+         WHERE id = ? AND status = 'pending' AND expires_at >= NOW()`,
+        [userId, row.id],
+      );
+      return upd.affectedRows === 1
+        ? { ok: true, status: "device_limit" }
+        : { ok: false, error: "CODE_EXPIRED" };
+    }
 
-  if (existing) {
-    await pool.execute<ResultSetHeader>(
-      `UPDATE \`${DEVICES_TABLE}\`
-       SET token_hash = ?, user_fingerprint = ?, name = ?, ip = ?, client = ?, last_seen_at = NOW()
-       WHERE id = ?`,
-      [
-        hash,
-        row.device_json,
-        fingerprint?.user?.slice(0, 191) ?? existing.name,
-        approverIp ?? row.ip,
-        row.client,
-        existing.id,
-      ],
-    );
-    deviceId = existing.id;
-  } else {
-    const [res] = await pool.execute<ResultSetHeader>(
-      `INSERT INTO \`${DEVICES_TABLE}\`
-         (user_id, token_hash, user_fingerprint, name, ip, client, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-      [
-        userId,
-        hash,
-        row.device_json,
-        fingerprint?.user?.slice(0, 191) ?? null,
-        row.ip,
-        row.client,
-      ],
-    );
-    deviceId = res.insertId;
-  }
+    const { token, hash } = generateToken();
+    let deviceId: number;
+    if (existing) {
+      deviceId = existing.id;
+      const [update] = await tx.execute<ResultSetHeader>(
+        `UPDATE \`${DEVICES_TABLE}\`
+         SET token_hash = ?, user_fingerprint = ?, name = ?, ip = ?, last_seen_at = NOW()
+         WHERE id = ? AND user_id = ? AND client = ? AND revoked_at IS NULL`,
+        [hash, row.device_json, fingerprint?.user?.slice(0, 191) ?? existing.name,
+          approverIp ?? row.ip, deviceId, userId, row.client],
+      );
+      if (update.affectedRows !== 1) return { ok: false, error: "INVALID_CODE" };
+      notify({ kind: "rotated", userId, deviceId, source: "login", match: "mac" });
+    } else {
+      deviceId = await insertDevice(tx, row, userId, hash);
+    }
 
-  const [upd] = await pool.execute<ResultSetHeader>(
-    `UPDATE \`${SESSIONS_TABLE}\`
-     SET status = 'complete', user_id = ?, device_id = ?, token_plain = ?
-     WHERE id = ? AND status = 'pending' AND expires_at >= NOW()`,
-    [userId, deviceId, token, row.id],
-  );
-  if (upd.affectedRows === 0) {
-    // Lost a race (expired or double-submit) — do not leave a live orphan token.
-    await pool.execute(
-      `UPDATE \`${DEVICES_TABLE}\` SET revoked_at = NOW() WHERE id = ? AND token_hash = ?`,
-      [deviceId, hash],
+    const [upd] = await tx.execute<ResultSetHeader>(
+      `UPDATE \`${SESSIONS_TABLE}\`
+       SET status = 'complete', user_id = ?, device_id = ?, token_plain = ?
+       WHERE id = ? AND status = 'pending' AND expires_at >= NOW()`,
+      [userId, deviceId, token, row.id],
     );
-    return { ok: false, error: "CODE_EXPIRED" };
-  }
-  return { ok: true, status: "complete" };
+    return upd.affectedRows === 1
+      ? { ok: true, status: "complete" }
+      : { ok: false, error: "CODE_EXPIRED" };
+  });
 }
 
 export async function denyAuthSession(code: string): Promise<boolean> {
@@ -479,24 +490,24 @@ export async function claimAuthToken(
     };
   }
 
-  // complete
-  if (!row.token_plain || !row.user_id) {
+  // A later approval may already have rotated this seat. Only a still-current
+  // token can be consumed, and one atomic UPDATE chooses the winning poll.
+  if (!row.token_plain || !row.user_id || !row.device_id) {
     return { status: "expired", message: "Code already used" };
   }
-
-  const pool = getPool();
-  const [upd] = await pool.execute<ResultSetHeader>(
-    `UPDATE \`${SESSIONS_TABLE}\`
-     SET token_plain = NULL, claimed_at = NOW()
-     WHERE id = ? AND token_plain IS NOT NULL`,
-    [row.id],
-  );
-  if (upd.affectedRows === 0) {
-    return { status: "expired", message: "Code already used" };
-  }
-
   const user = await loadUserBasic(row.user_id);
   if (!user) return { status: "expired", message: "User not found" };
+  const [upd] = await getPool().execute<ResultSetHeader>(
+    `UPDATE \`${SESSIONS_TABLE}\`
+     SET token_plain = NULL, claimed_at = NOW()
+     WHERE id = ? AND status = 'complete' AND token_plain IS NOT NULL AND claimed_at IS NULL
+       AND EXISTS (
+         SELECT 1 FROM \`${DEVICES_TABLE}\`
+         WHERE id = ? AND user_id = ? AND client = ? AND token_hash = ? AND revoked_at IS NULL
+       )`,
+    [row.id, row.device_id, row.user_id, row.client, hashToken(row.token_plain)],
+  );
+  if (upd.affectedRows !== 1) return { status: "expired", message: "Code already used" };
   return { status: "complete", token: row.token_plain, user };
 }
 
@@ -548,115 +559,53 @@ export async function replaceDeviceForAuthSession(opts: {
   deviceCode: string;
   revokeDeviceId: number;
 }): Promise<ReplaceDeviceResult> {
-  const row = await fetchSessionByCode(opts.code);
-  if (!row) {
-    return {
-      ok: false,
-      error: "INVALID_CODE",
-      message: "Invalid code",
-    };
-  }
-  if (
-    !row.device_code_hash ||
-    !hashesEqual(row.device_code_hash, hashToken(opts.deviceCode))
-  ) {
-    return {
-      ok: false,
-      error: "INVALID_CODE",
-      message: "Invalid device code",
-    };
-  }
+  return mutateDevices<ReplaceDeviceResult>(async (tx, notify) => {
+    const row = await fetchSessionByCode(opts.code, tx);
+    if (!row?.device_code_hash || !hashesEqual(row.device_code_hash, hashToken(opts.deviceCode))) {
+      return { ok: false, error: "INVALID_CODE", message: "Invalid code" };
+    }
+    const status = effectiveStatus(row);
+    if (status === "expired") {
+      return { ok: false, error: "CODE_EXPIRED", message: "Code expired" };
+    }
+    if (status !== "device_limit" || !row.user_id) {
+      return {
+        ok: false,
+        error: "NOT_DEVICE_LIMIT",
+        message: "This sign-in is not waiting for a device revoke",
+      };
+    }
 
-  const status = effectiveStatus(row);
-  if (status === "expired") {
-    return {
-      ok: false,
-      error: "CODE_EXPIRED",
-      message: "Code expired",
-    };
-  }
-  if (status !== "device_limit" || !row.user_id) {
-    return {
-      ok: false,
-      error: "NOT_DEVICE_LIMIT",
-      message: "This sign-in is not waiting for a device revoke",
-    };
-  }
+    const userId = Number(row.user_id);
+    const user = await loadUserBasic(userId, tx);
+    if (!user) return { ok: false, error: "CODE_EXPIRED", message: "User not found" };
+    const occupied = await listActiveDevicesForUserClient(tx, userId, row.client);
+    // The picker can be stale if a different panel made room meanwhile.
+    // Do not revoke an extra device in that case.
+    if (occupied.length !== cepDeviceLimit() ||
+        findReusableOccupiedDevice(parseFingerprint(row.device_json), occupied)) {
+      return { ok: false, error: "INVALID_DEVICE", message: "Device list changed. Restart sign-in." };
+    }
+    const revoked = await markDeviceRevoked(tx, userId, opts.revokeDeviceId, row.client);
+    if (!revoked) {
+      return { ok: false, error: "INVALID_DEVICE", message: "Device not found or already revoked" };
+    }
 
-  const userId = Number(row.user_id);
-  const revoked = await revokeDevice(userId, opts.revokeDeviceId, row.client);
-  if (!revoked) {
-    return {
-      ok: false,
-      error: "INVALID_DEVICE",
-      message: "Device not found or already revoked",
-    };
-  }
-
-  // Re-check slot (race: another login may have filled it)
-  const activeCount = await countActiveDevices(userId, row.client);
-  if (activeCount >= cepDeviceLimit()) {
-    return {
-      ok: false,
-      error: "INVALID_DEVICE",
-      message: "Still at device limit — pick another device",
-    };
-  }
-
-  const fingerprint = parseFingerprint(row.device_json);
-  const { token, hash } = generateToken();
-  const pool = getPool();
-  const [res] = await pool.execute<ResultSetHeader>(
-    `INSERT INTO \`${DEVICES_TABLE}\`
-       (user_id, token_hash, user_fingerprint, name, ip, client, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-    [
-      userId,
-      hash,
-      row.device_json,
-      fingerprint?.user?.slice(0, 191) ?? null,
-      row.ip,
-      row.client,
-    ],
-  );
-  const deviceId = res.insertId;
-
-  const [upd] = await pool.execute<ResultSetHeader>(
-    `UPDATE \`${SESSIONS_TABLE}\`
-     SET status = 'complete', device_id = ?, token_plain = ?
-     WHERE id = ? AND status = 'device_limit' AND expires_at >= NOW()`,
-    [deviceId, token, row.id],
-  );
-  if (upd.affectedRows === 0) {
-    await pool.execute(
-      `UPDATE \`${DEVICES_TABLE}\` SET revoked_at = NOW() WHERE id = ? AND token_hash = ?`,
-      [deviceId, hash],
+    const { token, hash } = generateToken();
+    const deviceId = await insertDevice(tx, row, userId, hash);
+    // This request receives the token directly. No concurrent poll can claim it.
+    const [upd] = await tx.execute<ResultSetHeader>(
+      `UPDATE \`${SESSIONS_TABLE}\`
+       SET status = 'complete', device_id = ?, token_plain = NULL, claimed_at = NOW()
+       WHERE id = ? AND status = 'device_limit' AND expires_at >= NOW()`,
+      [deviceId, row.id],
     );
-    return {
-      ok: false,
-      error: "CODE_EXPIRED",
-      message: "Code expired",
-    };
-  }
-
-  // Claim immediately so a concurrent poll cannot steal the token
-  await pool.execute(
-    `UPDATE \`${SESSIONS_TABLE}\`
-     SET token_plain = NULL, claimed_at = NOW()
-     WHERE id = ?`,
-    [row.id],
-  );
-
-  const user = await loadUserBasic(userId);
-  if (!user) {
-    return {
-      ok: false,
-      error: "CODE_EXPIRED",
-      message: "User not found",
-    };
-  }
-
-  return { ok: true, token, user };
+    if (upd.affectedRows !== 1) {
+      return { ok: false, error: "CODE_EXPIRED", message: "Code expired" };
+    }
+    notify({ kind: "revoked", source: "replace_device", userId, deviceId: opts.revokeDeviceId });
+    return { ok: true, token, user };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -667,10 +616,10 @@ type UserBasicRow = RowDataPacket & { id: number; email: string; name: string };
 
 async function loadUserBasic(
   userId: number,
+  tx?: PoolConnection,
 ): Promise<{ id: number; email: string; name: string } | null> {
-  const pool = getPool();
-  const [rows] = await pool.execute<UserBasicRow[]>(
-    "SELECT id, email, name FROM users WHERE id = ? LIMIT 1",
+  const [rows] = await (tx ?? getPool()).execute<UserBasicRow[]>(
+    `SELECT id, email, name FROM users WHERE id = ? LIMIT 1${tx ? " FOR UPDATE" : ""}`,
     [userId],
   );
   const u = rows[0];
@@ -678,32 +627,17 @@ async function loadUserBasic(
   return { id: Number(u.id), email: u.email, name: u.name ?? "" };
 }
 
-/** Active device count for this user + CEP client (Gal and Spunkram have separate seats). */
-async function countActiveDevices(userId: number, client: string): Promise<number> {
-  const clientId = client.trim();
-  if (!clientId) return 0;
-  const pool = getPool();
-  const [rows] = await pool.execute<(RowDataPacket & { c: number })[]>(
-    `SELECT COUNT(*) AS c FROM \`${DEVICES_TABLE}\`
-     WHERE user_id = ? AND revoked_at IS NULL AND client = ?`,
-    [userId, clientId],
-  );
-  return Number(rows[0]?.c ?? 0);
-}
-
-/** Active rows for this user + CEP client (Gal and Spunkram stay independent). */
+/** Read the seats only after locking the user; no earlier consistent read in this transaction. */
 async function listActiveDevicesForUserClient(
+  tx: PoolConnection,
   userId: number,
   client: string,
 ): Promise<DeviceRow[]> {
-  const clientId = client.trim();
-  if (!clientId) return [];
-  const pool = getPool();
-  const [rows] = await pool.execute<DeviceRow[]>(
-    `SELECT * FROM \`${DEVICES_TABLE}\`
+  const [rows] = await tx.execute<DeviceRow[]>(
+    `SELECT id, name, user_fingerprint FROM \`${DEVICES_TABLE}\`
      WHERE user_id = ? AND revoked_at IS NULL AND client = ?
      ORDER BY COALESCE(last_seen_at, created_at) DESC, id DESC`,
-    [userId, clientId],
+    [userId, client],
   );
   return rows;
 }
@@ -746,21 +680,24 @@ export async function resolveCepToken(
     name: string;
     client: string;
   };
+  const hash = hashToken(token);
   const [rows] = await pool.execute<JoinedRow[]>(
     `SELECT d.id AS device_id, u.id AS user_id, u.email, u.name, d.client
      FROM \`${DEVICES_TABLE}\` d
      JOIN users u ON u.id = d.user_id
      WHERE d.token_hash = ? AND d.revoked_at IS NULL
      LIMIT 1`,
-    [hashToken(token)],
+    [hash],
   );
   const row = rows[0];
   if (!row) return null;
 
   void pool
-    .execute(`UPDATE \`${DEVICES_TABLE}\` SET last_seen_at = NOW() WHERE id = ?`, [
-      row.device_id,
-    ])
+    .execute(
+      `UPDATE \`${DEVICES_TABLE}\` SET last_seen_at = NOW()
+       WHERE id = ? AND token_hash = ? AND revoked_at IS NULL`,
+      [row.device_id, hash],
+    )
     .catch(() => {});
 
   return {
@@ -834,32 +771,62 @@ export function parseDeviceId(raw: unknown): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/** Revoke a device owned by the user (revoking the current device is allowed). */
+async function markDeviceRevoked(
+  tx: PoolConnection,
+  userId: number,
+  deviceId: number,
+  client?: string,
+): Promise<boolean> {
+  const [res] = await tx.execute<ResultSetHeader>(
+    `UPDATE \`${DEVICES_TABLE}\` SET revoked_at = NOW()
+     WHERE id = ? AND user_id = ? AND revoked_at IS NULL${client ? " AND client = ?" : ""}`,
+    client ? [deviceId, userId, client] : [deviceId, userId],
+  );
+  return res.affectedRows === 1;
+}
+
+/** Trusted administrative action after the caller has checked author access. */
 export async function revokeDevice(
   userId: number,
   deviceId: number,
   client?: string,
 ): Promise<boolean> {
-  await ensureSchema();
-  const pool = getPool();
-  const clientId = client?.trim();
-  const [res] = clientId
-    ? await pool.execute<ResultSetHeader>(
-        `UPDATE \`${DEVICES_TABLE}\`
-         SET revoked_at = NOW()
-         WHERE id = ? AND user_id = ? AND client = ? AND revoked_at IS NULL`,
-        [deviceId, userId, clientId],
-      )
-    : await pool.execute<ResultSetHeader>(
-        `UPDATE \`${DEVICES_TABLE}\`
-         SET revoked_at = NOW()
-         WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
-        [deviceId, userId],
-      );
-  if (res.affectedRows > 0) {
-    const { publishCepDeviceRevoked } = await import("@/lib/cep-events");
-    void publishCepDeviceRevoked({ userId, deviceId });
-    return true;
-  }
-  return false;
+  const result = await mutateDevices(async (tx, notify) => {
+    if (!(await loadUserBasic(userId, tx))) return { ok: false };
+    const ok = await markDeviceRevoked(tx, userId, deviceId, client);
+    if (ok) notify({ kind: "revoked", source: "admin", userId, deviceId });
+    return { ok };
+  });
+  return result.ok;
+}
+
+type PanelRevokeReason = "logout" | "remove_account" | "device_list" | "unspecified";
+type PanelRevokeResult = { ok: true } | { ok: false; error: "UNAUTHORIZED" | "INVALID_DEVICE" };
+
+/** Recheck the actor under the same lock as rotation, including self-logout. */
+export async function revokeDeviceForBearer(
+  actor: CepBearerUser,
+  authorization: string | null,
+  deviceId: number,
+  reportedReason: unknown,
+): Promise<PanelRevokeResult> {
+  const token = bearerTokenFromHeader(authorization);
+  if (!token || !actor.client) return { ok: false, error: "UNAUTHORIZED" };
+  const reason = reportedReason === "logout" || reportedReason === "remove_account" ||
+    reportedReason === "device_list" ? reportedReason : "unspecified";
+  return mutateDevices<PanelRevokeResult>(async (tx, notify) => {
+    if (!(await loadUserBasic(actor.id, tx))) return { ok: false, error: "UNAUTHORIZED" };
+    const [current] = await tx.execute<RowDataPacket[]>(
+      `SELECT id FROM \`${DEVICES_TABLE}\`
+       WHERE id = ? AND user_id = ? AND client = ? AND token_hash = ? AND revoked_at IS NULL
+       FOR UPDATE`,
+      [actor.deviceId, actor.id, actor.client, hashToken(token)],
+    );
+    if (!current.length) return { ok: false, error: "UNAUTHORIZED" };
+    if (!(await markDeviceRevoked(tx, actor.id, deviceId, actor.client))) {
+      return { ok: false, error: "INVALID_DEVICE" };
+    }
+    notify({ kind: "revoked", source: "cep", reason, userId: actor.id, actorDeviceId: actor.deviceId, deviceId });
+    return { ok: true };
+  });
 }

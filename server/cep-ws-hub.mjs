@@ -9,8 +9,10 @@ import { createPool } from "mysql2/promise";
 import Redis from "ioredis";
 import { WebSocketServer } from "ws";
 
-const AUTH_TIMEOUT_MS = 5000;
+const AUTH_FRAME_TIMEOUT_MS = 5000;
+const AUTH_LOOKUP_TIMEOUT_MS = 12000;
 const HEARTBEAT_MS = 25000;
+const RECHECK_EVERY_BEATS = 3;
 const MAX_SOCKETS_PER_USER = 4;
 const PRESENCE_TTL_SEC = 90;
 
@@ -40,7 +42,39 @@ function makePool() {
     database: process.env.DB_DATABASE,
     waitForConnections: true,
     connectionLimit: 4,
+    queueLimit: 64,
   });
+}
+
+// Bound both the wait for a seat in this dedicated pool and the statement.
+// Never hand a busy connection back to the pool after a timeout.
+async function executeWithDeadline(pool, sql, args) {
+  let connection;
+  let expired = false;
+  let timer;
+  const query = pool.getConnection().then(conn => {
+    if (expired) {
+      conn.release();
+      throw new Error("Expired queue entry");
+    }
+    connection = conn;
+    return conn.execute(sql, args);
+  });
+  try {
+    return await Promise.race([
+      query,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true;
+          reject(new Error("SQL deadline"));
+        }, AUTH_LOOKUP_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (expired) connection?.destroy();
+    else connection?.release();
+  }
 }
 
 function makeRedis() {
@@ -65,17 +99,19 @@ const CLIENT_AUTHOR = {
 
 /**
  * @param {import('http').Server} server
+ * @param {{pool?: ReturnType<typeof makePool>, sub?: Redis, cmd?: Redis}} [services]
  */
-export function attachCepWebSocket(server) {
+export function attachCepWebSocket(server, services = {}) {
   const wss = new WebSocketServer({ noServer: true });
-  const pool = makePool();
-  const sub = makeRedis();
-  const cmd = makeRedis();
+  const { pool = makePool(), sub = makeRedis(), cmd = makeRedis() } = services;
 
   /** @type {Map<string, Set<import('ws').WebSocket>>} */
   const rooms = new Map(); // key = `${authorId}:${host}`
-  /** @type {WeakMap<import('ws').WebSocket, { userId: number, authorId: number, host: string, deviceId: number }>} */
+  /** @type {WeakMap<import('ws').WebSocket, { userId: number, authorId: number, host: string, deviceId: number, hash: string }>} */
   const meta = new WeakMap();
+  // A device can be revoked while the initial SELECT is already in flight.
+  const pending = new Set();
+  let connectionNumber = 0;
   /** @type {Map<number, Set<import('ws').WebSocket>>} */
   const byUser = new Map();
   /** @type {Map<number, Set<import('ws').WebSocket>>} */
@@ -95,10 +131,11 @@ export function attachCepWebSocket(server) {
     set.add(ws);
   }
 
-  async function markOnline(deviceId) {
-    if (!deviceId) return;
+  async function markOnline(ws) {
     try {
       await cmd.connect().catch(() => {});
+      const deviceId = meta.get(ws)?.deviceId;
+      if (!deviceId || ws.readyState !== 1) return;
       await cmd.set(presenceKey(deviceId), "1", "EX", PRESENCE_TTL_SEC);
     } catch {
       /* ignore */
@@ -109,6 +146,7 @@ export function attachCepWebSocket(server) {
     if (!deviceId) return;
     try {
       await cmd.connect().catch(() => {});
+      if (byDevice.has(deviceId)) return;
       await cmd.del(presenceKey(deviceId));
     } catch {
       /* ignore */
@@ -118,10 +156,13 @@ export function attachCepWebSocket(server) {
   function removeSocket(ws) {
     const m = meta.get(ws);
     if (m) {
-      const set = rooms.get(roomKey(m.authorId, m.host));
+      const key = roomKey(m.authorId, m.host);
+      const set = rooms.get(key);
       set?.delete(ws);
+      if (set?.size === 0) rooms.delete(key);
       const userSet = byUser.get(m.userId);
       userSet?.delete(ws);
+      if (userSet?.size === 0) byUser.delete(m.userId);
       const deviceSet = byDevice.get(m.deviceId);
       deviceSet?.delete(ws);
       if (deviceSet && deviceSet.size === 0) {
@@ -134,37 +175,34 @@ export function attachCepWebSocket(server) {
 
   async function resolveToken(token) {
     if (!token || typeof token !== "string" || !token.startsWith("mfcep_")) return null;
-    const [rows] = await pool.execute(
-      `SELECT d.id AS device_id, u.id AS user_id, u.email, u.name, d.client
+    const hash = hashToken(token);
+    const [rows] = await executeWithDeadline(pool,
+      `SELECT d.id AS device_id, u.id AS user_id, d.client
        FROM cep_devices d
        JOIN users u ON u.id = d.user_id
        WHERE d.token_hash = ? AND d.revoked_at IS NULL
        LIMIT 1`,
-      [hashToken(token)],
+      [hash],
     );
     const row = rows[0];
     if (!row) return null;
-    void pool
-      .execute(`UPDATE cep_devices SET last_seen_at = NOW() WHERE id = ?`, [row.device_id])
-      .catch(() => {});
     return {
       id: Number(row.user_id),
-      email: row.email,
-      name: row.name ?? "",
+      hash,
       deviceId: Number(row.device_id),
       client: String(row.client || "spunkram-cep"),
     };
   }
 
-  function kickDevice(deviceId) {
-    const set = byDevice.get(deviceId);
-    if (!set || set.size === 0) return;
+  function kickDevice(deviceId, sockets = byDevice.get(deviceId)) {
+    if (!sockets) return;
     const frame = JSON.stringify({
       type: "device.revoked",
       device_id: `dev_${deviceId}`,
       ts: Date.now(),
     });
-    for (const ws of [...set]) {
+    for (const ws of [...sockets]) {
+      if (meta.get(ws)?.deviceId !== deviceId) continue;
       try {
         if (ws.readyState === 1) ws.send(frame);
       } catch {
@@ -176,6 +214,47 @@ export function attachCepWebSocket(server) {
         /* ignore */
       }
       removeSocket(ws);
+    }
+  }
+
+  // Check only the connections that existed when this read started. An event
+  // can arrive after a new login has already connected to the same device.
+  async function revalidate(deviceIds) {
+    const snapshot = new Map();
+    for (const id of deviceIds) {
+      const sockets = byDevice.get(id);
+      if (sockets?.size) snapshot.set(id, [...sockets]);
+    }
+    if (!snapshot.size) return;
+    try {
+      const ids = [...snapshot.keys()];
+      const [rows] = await executeWithDeadline(pool,
+        `SELECT d.id, d.token_hash FROM cep_devices d JOIN users u ON d.user_id = u.id
+         WHERE d.revoked_at IS NULL AND d.id IN (${ids.map(() => "?").join(",")})`, ids);
+      const active = new Map(rows.map(row => [Number(row.id), row.token_hash]));
+      for (const [id, sockets] of snapshot) {
+        if (!active.has(id)) {
+          kickDevice(id, sockets);
+          continue;
+        }
+        for (const ws of sockets) {
+          const m = meta.get(ws);
+          if (m && m.hash !== active.get(id)) {
+            removeSocket(ws);
+            ws.close(4001, "SESSION_ROTATED");
+          }
+        }
+      }
+    } catch {
+      // Do not continue to deliver data to unverified sockets on a DB outage.
+      console.warn("[cep-ws] session recheck unavailable");
+      for (const sockets of snapshot.values()) {
+        for (const ws of sockets) {
+          if (!meta.has(ws)) continue;
+          removeSocket(ws);
+          ws.close(4500, "AUTH_ERROR");
+        }
+      }
     }
   }
 
@@ -195,25 +274,38 @@ export function attachCepWebSocket(server) {
   });
 
   wss.on("connection", (ws) => {
-    let authed = false;
+    const connection = ++connectionNumber;
+    const started = Date.now();
+    const changedDevices = new Set();
+    let phase = "frame";
+    let received;
     ws.__alive = true;
-    const authTimer = setTimeout(() => {
-      if (!authed) {
-        try {
-          ws.close(4401, "AUTH_TIMEOUT");
-        } catch {
-          /* ignore */
-        }
-      }
-    }, AUTH_TIMEOUT_MS);
+    let authTimer = setTimeout(() => rejectAuth(4500, "AUTH_TIMEOUT"), AUTH_FRAME_TIMEOUT_MS);
+
+    function finish() {
+      phase = "closed";
+      clearTimeout(authTimer);
+      pending.delete(changedDevices);
+      removeSocket(ws);
+    }
+
+    function rejectAuth(code, reason) {
+      if (phase === "closed") return;
+      console.warn("[cep-ws] auth rejected", {
+        connection, code, reason, phase, elapsedMs: Date.now() - started,
+        frameMs: received == null ? null : received - started,
+      });
+      finish();
+      if (ws.readyState === 1) ws.close(code, reason);
+    }
 
     ws.on("pong", () => {
       ws.__alive = true;
-      const m = meta.get(ws);
-      if (m?.deviceId) void markOnline(m.deviceId);
+      if (meta.has(ws)) void markOnline(ws);
     });
 
     ws.on("message", async (raw) => {
+      if (phase === "closed" || phase === "checking" || ws.readyState !== 1) return;
       let msg;
       try {
         msg = JSON.parse(String(raw));
@@ -222,20 +314,34 @@ export function attachCepWebSocket(server) {
       }
       if (!msg || typeof msg !== "object") return;
 
-      if (!authed) {
+      if (phase === "frame") {
+        received = Date.now();
         if (msg.type !== "auth" || typeof msg.token !== "string") {
-          ws.close(4401, "UNAUTHORIZED");
+          rejectAuth(4400, "EXPECTED_AUTH");
           return;
         }
+        phase = "checking";
+        pending.add(changedDevices);
+        clearTimeout(authTimer);
+        authTimer = setTimeout(() => rejectAuth(4500, "AUTH_TIMEOUT"), AUTH_LOOKUP_TIMEOUT_MS);
         try {
           const user = await resolveToken(msg.token);
+          if (phase !== "checking" || ws.readyState !== 1) return;
+          if (Date.now() - received >= AUTH_LOOKUP_TIMEOUT_MS) {
+            rejectAuth(4500, "AUTH_TIMEOUT");
+            return;
+          }
           if (!user) {
-            ws.close(4401, "UNAUTHORIZED");
+            rejectAuth(4401, "UNAUTHORIZED");
+            return;
+          }
+          if (changedDevices.has(user.deviceId)) {
+            rejectAuth(4500, "AUTH_RETRY");
             return;
           }
           const authorId = CLIENT_AUTHOR[user.client];
           if (!authorId) {
-            ws.close(4403, "UNKNOWN_CLIENT");
+            rejectAuth(4403, "UNKNOWN_CLIENT");
             return;
           }
           // Cap sockets per user
@@ -268,14 +374,20 @@ export function attachCepWebSocket(server) {
             authorId,
             host: "",
             deviceId: user.deviceId,
+            hash: user.hash,
           });
-          authed = true;
+          phase = "active";
           clearTimeout(authTimer);
-          void markOnline(user.deviceId);
+          void executeWithDeadline(pool,
+            "UPDATE cep_devices SET last_seen_at = NOW() WHERE id = ? AND token_hash = ? AND revoked_at IS NULL",
+            [user.deviceId, user.hash],
+          ).catch(() => {});
+          void markOnline(ws);
           ws.send(JSON.stringify({ type: "auth.ok", client: user.client }));
-        } catch (err) {
-          console.error("[cep-ws] auth failed", err?.message || err);
-          ws.close(4500, "AUTH_ERROR");
+        } catch {
+          rejectAuth(4500, "AUTH_ERROR");
+        } finally {
+          pending.delete(changedDevices);
         }
         return;
       }
@@ -290,29 +402,31 @@ export function attachCepWebSocket(server) {
         }
         m.host = host;
         addToRoom(ws, m.authorId, host);
-        void markOnline(m.deviceId);
+        void markOnline(ws);
         ws.send(JSON.stringify({ type: "hello.ok", host }));
         return;
       }
 
       if (msg.type === "ping") {
         const m = meta.get(ws);
-        if (m?.deviceId) void markOnline(m.deviceId);
+        if (m?.deviceId) void markOnline(ws);
         ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
       }
     });
 
-    ws.on("close", () => {
-      clearTimeout(authTimer);
-      removeSocket(ws);
+    ws.on("close", (code) => {
+      if (code !== 1000 && phase !== "closed") {
+        console.log("[cep-ws] closed", { connection, code, phase, elapsedMs: Date.now() - started });
+      }
+      finish();
     });
-
-    ws.on("error", () => {
-      removeSocket(ws);
-    });
+    ws.on("error", finish);
   });
 
+  let beats = 0;
   const heartbeat = setInterval(() => {
+    // Redis pub/sub is not durable. Bound stale sessions after a lost event.
+    if (++beats % RECHECK_EVERY_BEATS === 0) void revalidate([...byDevice.keys()]);
     for (const ws of wss.clients) {
       if (ws.readyState !== 1) continue;
       if (ws.__alive === false) {
@@ -390,12 +504,14 @@ export function attachCepWebSocket(server) {
         if (channel === "cep:device") {
           try {
             const event = JSON.parse(message);
-            if (event?.type !== "device.revoked") return;
+            if (event?.type !== "device.revoked" && event?.type !== "device.rotated") return;
             const deviceId = Number(event.device_id);
-            if (!Number.isFinite(deviceId) || deviceId <= 0) return;
-            kickDevice(deviceId);
-          } catch (err) {
-            console.warn("[cep-ws] bad device message", err?.message || err);
+            if (!Number.isSafeInteger(deviceId) || deviceId <= 0) return;
+            for (const changed of pending) changed.add(deviceId);
+            if (event.type === "device.revoked") kickDevice(deviceId);
+            else void revalidate([deviceId]);
+          } catch {
+            console.warn("[cep-ws] bad device message");
           }
         }
       });
@@ -407,6 +523,8 @@ export function attachCepWebSocket(server) {
   })();
 
   const shutdown = () => {
+    process.off("SIGTERM", shutdown);
+    process.off("SIGINT", shutdown);
     clearInterval(heartbeat);
     try {
       sub.disconnect();

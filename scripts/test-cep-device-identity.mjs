@@ -38,20 +38,18 @@ test("MAC hex ignores separators so this machine reuses its seat", () => {
   assert.equal(hit, userB);
 });
 
-test("returning OS user at the limit reuses their seat without a picker", () => {
+test("same OS name on a different machine requires a choice at the seat limit", () => {
   const hit = findReusableOccupiedDevice(
     { mac: "de:ad:be:ef:00:01", user: "User B" },
     occupied,
-    { matchOsUser: true },
   );
-  assert.equal(hit, userB);
+  assert.equal(hit, undefined);
 });
 
 test("User D who is not in the list must still pick a seat", () => {
   const hit = findReusableOccupiedDevice(
     { mac: "de:ad:be:ef:00:01", user: "User D" },
     occupied,
-    { matchOsUser: true },
   );
   assert.equal(hit, undefined);
 });
@@ -74,4 +72,10 @@ test("hashed MAC is not treated as this machine", () => {
     [hashed],
   );
   assert.equal(hit, undefined);
+});
+
+test("missing and placeholder addresses never identify another device", () => {
+  for (const mac of [null, 123, "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "xx:AA:BB:CC:DD:EE:FF", "a".repeat(32)]) {
+    assert.equal(realMacHex(mac), null);
+  }
 });

@@ -16,14 +16,11 @@ export type OccupiedCepDevice = {
 
 /** 6-byte MAC as 12 hex chars. Hashed fingerprints (32+ hex) are not MACs. */
 export function realMacHex(raw?: string | null): string | null {
-  const hex = (raw || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
-  return hex.length === 12 ? hex : null;
-}
-
-export function normalizedOsUser(raw?: string | null): string | null {
-  const user = raw?.trim().toLowerCase();
-  if (!user || user === "unknown") return null;
-  return user;
+  if (typeof raw !== "string") return null;
+  const hex = raw.trim().replace(/[:.-]/g, "").toLowerCase();
+  return /^[a-f0-9]{12}$/.test(hex) && hex !== "000000000000" && hex !== "ffffffffffff"
+    ? hex
+    : null;
 }
 
 export function parseDeviceFingerprint(
@@ -39,36 +36,14 @@ export function parseDeviceFingerprint(
   return null;
 }
 
-function occupiedOsUser(device: OccupiedCepDevice): string | null {
-  const fingerprint = parseDeviceFingerprint(device.user_fingerprint);
-  return normalizedOsUser(device.name) || normalizedOsUser(fingerprint?.user);
-}
-
-/**
- * Find the occupied seat this panel should reuse.
- * MAC match first (same machine as CEP auto-replace). At the device limit,
- * also match the OS username so a returning User B does not look like User D.
- */
+/** A shared OS username does not identify a machine, even at the seat limit. */
 export function findReusableOccupiedDevice<T extends OccupiedCepDevice>(
   incoming: CepDeviceFingerprint | null,
   occupied: T[],
-  opts?: { matchOsUser?: boolean },
 ): T | undefined {
-  if (!incoming) return undefined;
-
-  const incomingMac = realMacHex(incoming.mac);
-  if (incomingMac) {
-    const byMac = occupied.find(
-      (device) =>
-        realMacHex(parseDeviceFingerprint(device.user_fingerprint)?.mac) ===
-        incomingMac,
-    );
-    if (byMac) return byMac;
-  }
-
-  if (!opts?.matchOsUser) return undefined;
-
-  const incomingUser = normalizedOsUser(incoming.user);
-  if (!incomingUser) return undefined;
-  return occupied.find((device) => occupiedOsUser(device) === incomingUser);
+  const incomingMac = realMacHex(incoming?.mac);
+  if (!incomingMac) return undefined;
+  return occupied.find(
+    (device) => realMacHex(parseDeviceFingerprint(device.user_fingerprint)?.mac) === incomingMac,
+  );
 }

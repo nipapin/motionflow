@@ -21,6 +21,14 @@ export const runtime = "nodejs";
 const PROFILE_RETRY_DELAYS_MS = [500, 1500, 3000, 4500, 6000];
 const PROFILE_RETRY_BUDGET_MS = 16_000;
 
+// Only retry the profile read. Do not change retry semantics for DB writes.
+function isProfileUnavailable(error: unknown): error is { code: string } {
+  if (isTransientDbError(error)) return true;
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  return error.code === "ER_CON_COUNT_ERROR" || error.code === "ER_TOO_MANY_USER_CONNECTIONS" ||
+    error.code === "ER_LOCK_WAIT_TIMEOUT" || error.code === "ER_LOCK_DEADLOCK";
+}
+
 /**
  * GET /api/cep/me — profile for the CEP / DaVinci client that issued the token.
  *
@@ -35,10 +43,25 @@ export async function GET(req: NextRequest) {
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return await loadProfile(req);
+      // Include pool queueing and the final attempt in the same response budget.
+      // A late query cannot turn this timeout into a negative authentication result.
+      const remaining = PROFILE_RETRY_BUDGET_MS - (performance.now() - startedAt);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          loadProfile(req),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(Object.assign(
+              new Error("Profile deadline exceeded"), { code: "ETIMEDOUT" },
+            )), Math.max(0, remaining));
+          }),
+        ]);
+      } finally {
+        clearTimeout(deadline);
+      }
     } catch (error) {
       // Never log database parameters, account details or bearer credentials.
-      if (!isTransientDbError(error)) {
+      if (!isProfileUnavailable(error)) {
         console.error("[cep/me] profile lookup failed");
         return NextResponse.json(
           { error: "SERVER_ERROR", message: "Could not load profile" },
