@@ -1,4 +1,6 @@
 import "server-only";
+import { SPUNKRAM_AUTHOR_ID } from "@/lib/spunkram-paddle-config";
+import { publishWithNotes, readPublishedNotes } from "@/lib/spunkram-pack-history";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getPool } from "@/lib/db";
@@ -362,7 +364,7 @@ export async function updatePackagesProject(
   itemId: number,
   patch: PackagesProjectPatch,
 ): Promise<PackagesProjectDto> {
-  await assertPackagesAuthorId(authorId);
+  const author = await assertPackagesAuthorId(authorId);
   await ensurePackagesProjectsTable();
 
   const existing = await getPackagesProject(authorId, itemId);
@@ -483,31 +485,53 @@ export async function updatePackagesProject(
 
   const pool = getPool();
   const table = packagesProjectsTableName();
-  await pool.query(
-    `UPDATE \`${table}\`
+  const sql = `UPDATE \`${table}\`
      SET name = ?, version = ?, host = ?,
-         min_extension_version = ?, min_host_version = ?, details_url = ?,
-         marketplace_item_id = ?,
-         preview_key = ?, download_key = ?, price = ?, visible = ?, admin_only = ?,
-         updated_at = NOW()
-     WHERE id = ? AND author_id = ? AND deleted_at IS NULL`,
-    [
-      name,
-      version,
-      host,
-      min_extension_version,
-      min_host_version,
-      details_url,
-      marketplace_item_id,
-      preview_key,
-      download_key,
-      price,
-      visible,
-      admin_only,
-      itemId,
-      authorId,
-    ],
-  );
+       min_extension_version = ?, min_host_version = ?, details_url = ?,
+       marketplace_item_id = ?,
+       preview_key = ?, download_key = ?, price = ?, visible = ?, admin_only = ?,
+       updated_at = NOW()
+     WHERE id = ? AND author_id = ? AND deleted_at IS NULL`;
+  const values = [
+    name,
+    version,
+    host,
+    min_extension_version,
+    min_host_version,
+    details_url,
+    marketplace_item_id,
+    preview_key,
+    download_key,
+    price,
+    visible,
+    admin_only,
+    itemId,
+    authorId,
+  ];
+
+  const publishing = authorId === SPUNKRAM_AUTHOR_ID && visible &&
+    (patch.version !== undefined || patch.downloadKey !== undefined || !existing.visible);
+  const notes = publishing && version && download_key
+    ? await readPublishedNotes(author, download_key)
+    : null;
+  // R2 reads can outlast another publication. Never pair an older snapshot
+  // with the project after its version or archive has changed.
+  const saveProject = async (db: Pick<typeof pool, "query">) => {
+    if (!publishing) {
+      await db.query(sql, values);
+      return;
+    }
+    const [result] = await db.query<ResultSetHeader>(
+      sql + " AND NULLIF(version, '') <=> ? AND NULLIF(TRIM(LEADING '/' FROM download_key), '') <=> ?",
+      [...values, existing.version, existing.downloadKey],
+    );
+    if (!result.affectedRows) throw new Error("PACK_CHANGED");
+  };
+  if (notes && version) {
+    await publishWithNotes(itemId, version, notes, saveProject);
+  } else {
+    await saveProject(pool);
+  }
 
   const updated = await getPackagesProject(authorId, itemId);
   if (!updated) throw new Error("UPDATE_FAILED");
