@@ -204,6 +204,62 @@ function supportFixture() {
   return { saved, sent, keys, state, report };
 }
 
+test("only eligible Premiere errors store the private retry ID, even when Telegram is suppressed", async () => {
+  const f = supportFixture();
+  const retry_id = "bc".repeat(16);
+  const error = { retry_id, client: "gal-cep", error_code: "BRIDGE_MISSING",
+    extra: { retry_success_at: "forged", retry_id: "forged", stage: "bridge_preflight" } };
+  await f.report(error);
+  assert.equal((await f.report(error)).reason, "duplicate_alert");
+  await f.report({ retry_id, error_code: "PASTE_UNCONFIRMED" });
+  await f.report({ retry_id, error_code: "HOST_SCRIPT_FAILED", extra: { stage: "paste" } });
+  for (const r of f.saved) {
+    assert.equal(r.extra.retry_id, retry_id);
+    assert.equal(r.extra.retry_success_at, undefined);
+  }
+  for (const change of [{ retry_id: "bad" }, { action: "pack.apply_item" }, { client: "odin-cep" },
+    { host: { appId: "AEFT", appVersion: "26" } }, { error_code: "SEQUENCE_NOT_FOUND" }]) {
+    await f.report({ ...error, ...change });
+    assert.equal(f.saved.at(-1).extra.retry_id, undefined);
+  }
+  assert.doesNotMatch(f.sent.join(""), /retry_|forged|bcbcbcbc/);
+});
+
+test("apply recovery updates only matching rows once, with no error insert or alert", async () => {
+  const { NextRequest } = require("next/server");
+  const calls = [];
+  const pool = {
+    query: async () => {},
+    execute: async (sql, params) => {
+      calls.push({ sql, params });
+      return [{ affectedRows: calls.length === 1 ? 2 : 0 }];
+    },
+  };
+  const reports = load("lib/cep-error-reports.ts", { "@/lib/db": { getPool: () => pool } });
+  const { POST } = load("app/(main)/api/cep/support/apply-recovery/route.ts", {
+    "@/lib/cep-auth": { resolveCepBearerUser: async client => client ? { id: 8, deviceId: 7, client } : null },
+    "@/lib/cep-error-reports": reports,
+  });
+  const body = { retry_id: "a".repeat(32), elapsed_ms: 4200, failures: 3, extension_version: "0.10.34" };
+  const post = (changes = {}, client = "gal-cep") => POST(new NextRequest("https://example.invalid/", {
+    method: "POST", headers: client ? { authorization: client } : {},
+    body: JSON.stringify({ ...body, user_id: 44, device_id: 123, ...changes }),
+  }));
+  for (const client of [null, "odin-cep"]) assert.equal((await post({}, client)).status, 401);
+  for (const change of [{ retry_id: "a" }, { elapsed_ms: -1 }, { elapsed_ms: 86_400_001 },
+    { failures: 0 }, { extension_version: "wrong" }]) assert.equal((await post(change)).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await (await post()).json()).recorded, true);
+  assert.equal((await (await post()).json()).recorded, false);
+  assert.equal(calls.length, 2);
+  for (const { sql, params } of calls) {
+    assert.match(sql, /^UPDATE .*cep_error_reports.*JSON_SET/s);
+    assert.match(sql, /user_id = \? AND device_id = \? AND client = \?/);
+    assert.match(sql, /host_app_id = 'PPRO'.*pack\.apply_full_project.*INTERVAL 1 DAY.*retry_id.*retry_success_at'\) IS NULL/s);
+    assert.deepEqual(params, [4200, 3, "0.10.34", 8, 7, "gal-cep", body.retry_id]);
+  }
+});
+
 test("parallel reports persist separately but share an hourly alert across accounts, versions and items", async () => {
   const f = supportFixture();
   const replies = await Promise.all(Array.from({ length: 10 }, (_, i) =>

@@ -153,6 +153,30 @@ export async function insertCepErrorReport(
   return Number(res.insertId);
 }
 
+/** Close the series in place. Replayed successes must preserve the first success. */
+export async function recordCepApplyRecovery(
+  user: { id: number; deviceId: number; client: string },
+  retryId: string,
+  elapsedMs: number,
+  failures: number,
+  version: string,
+): Promise<boolean> {
+  await ensureSchema();
+  const [result] = await getPool().execute<ResultSetHeader>(
+    `UPDATE \`${CEP_ERROR_REPORTS_TABLE}\`
+     SET extra = JSON_SET(extra,
+       '$.retry_success_at', DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ'),
+       '$.retry_elapsed_ms', ?, '$.retry_failures', ?, '$.retry_version', ?)
+     WHERE user_id = ? AND device_id = ? AND client = ?
+       AND host_app_id = 'PPRO' AND action = 'pack.apply_full_project' AND severity = 'error'
+       AND created_at >= NOW() - INTERVAL 1 DAY
+       AND JSON_UNQUOTE(JSON_EXTRACT(extra, '$.retry_id')) = ?
+       AND JSON_EXTRACT(extra, '$.retry_success_at') IS NULL`,
+    [elapsedMs, failures, version, user.id, user.deviceId, user.client, retryId],
+  );
+  return result.affectedRows > 0;
+}
+
 function normalizeOccurredAt(raw: string): string {
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) {

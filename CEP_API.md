@@ -429,7 +429,9 @@ The server validates canonical dependency/font paths against the current manifes
 
 **Headers:** Bearer required. Example path `Assets/Transitions/Bokeh/Bokeh.prproj`.
 
-The server derives the current Premiere Gal plan from the account's active Max subscription or its legacy Toolkit purchase for the selected host. It authorizes the exact source against the host's current `.gal` before issuing the URL. Shared sources require the plan to be available for every item associated with the file. The `available` list overrides legacy `plan`; legacy `demo` grants Free access and missing rules default to Max. Unlisted sources are denied.
+The server derives the current Premiere Gal plan from the account's active Max subscription or its legacy Toolkit purchase for the selected host. It authorizes the exact source against the host's current `.gal` before issuing the URL. By default, shared sources require access to every item associated with the file. The `available` list overrides legacy `plan`. Legacy `demo` grants Free access and missing rules default to Max. Unlisted sources are denied.
+
+For `gal-cep` on Premiere Pro, `sequence_cleanup=1` allows a Free account to download a shared `.prproj` when an enabled Free item resolves to that file. The panel removes newly imported paid sequences from the Premiere project while preserving dependencies. The complete file remains available on disk. This option indicates panel behavior and does not protect the downloaded contents. Older clients, paid plans, After Effects and other file types retain the default rules.
 
 **200**
 
@@ -550,6 +552,12 @@ Migration: `db/migrations/2026_08_29_cep_device_active_packs.sql`.
 - Warnings and informational reports skip Telegram. Only authenticated clients outside the Adobe filter can persist them.
 
 Migration: `db/migrations/2026_08_29_cep_error_reports.sql`.
+
+#### Successful retries in Premiere Pro
+
+Gal and Spunkram send a random 32-character lowercase hex `retry_id` at the top level of a Bridge or paste error report for `pack.apply_full_project`. Authenticated reports in the same series share `extra.retry_id`. This ID is excluded from Telegram.
+
+On the first confirmed success for the same effect within 24 hours, the panel calls `POST /api/cep/support/apply-recovery` with its Bearer token and JSON fields `retry_id`, `elapsed_ms`, `failures`, `extension_version`. Only rows for that account, device, client and series are updated. The first update sets `extra.retry_success_at` (server UTC), `retry_elapsed_ms` (from the first failure), `retry_failures` (including locally suppressed repeats) and `retry_version`. No new error or Telegram notification is produced. Count distinct retry IDs for recovery rates. A missing success is inconclusive, as is the outcome of an earlier unconfirmed paste.
 
 Admin UI: `/profile/extensions` (packages-admin emails) — users grouped by account; **Devices** modal (Revoke); **Packs** modal (purchased/entitled, installed, active).
 

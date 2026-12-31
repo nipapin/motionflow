@@ -47,6 +47,7 @@ type HostPayload = {
 
 type ReportBody = {
   action: string;
+  retry_id?: string;
   error: string;
   error_code?: string;
   severity: SupportSeverity;
@@ -139,7 +140,7 @@ function parseExtra(
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (n >= MAX_EXTRA_KEYS) break;
     const safeKey = clip(key, 64);
-    if (!safeKey || safeKey === "subscription" || safeKey === "purchased_packs") continue;
+    if (!safeKey || safeKey === "subscription" || safeKey === "purchased_packs" || safeKey.startsWith("retry_")) continue;
     if (
       value === null ||
       typeof value === "boolean" ||
@@ -187,6 +188,7 @@ function parseBody(raw: unknown): ReportBody | null {
 
   return {
     action,
+    retry_id: typeof o.retry_id === "string" && /^[a-f0-9]{32}$/.test(o.retry_id) ? o.retry_id : undefined,
     error,
     error_code: clip(o.error_code, 128) || undefined,
     severity: parseSeverity(o.severity),
@@ -434,6 +436,13 @@ export async function POST(req: NextRequest) {
     let persisted = false;
     if (user) {
       try {
+        // Keep the correlation ID out of the Telegram payload. Only the server
+        // can write retry_* fields into the stored diagnostic data.
+        const trackRetry = user.client === report.client &&
+          (report.client === "gal-cep" || report.client === "spunkram-cep") &&
+          report.host.appId === "PPRO" && report.action === "pack.apply_full_project" &&
+          (/^(?:BRIDGE_|PASTE_|FINISH_NO_REPLY$)/.test(report.error_code ?? "") ||
+            report.extra?.stage === "paste" || report.extra?.stage === "confirm_paste");
         await insertCepErrorReport({
           userId: user.id,
           deviceId: user.deviceId,
@@ -449,7 +458,7 @@ export async function POST(req: NextRequest) {
           hostVersion: report.host.appVersion,
           os: report.os,
           locale: report.locale ?? null,
-          extra: { ...report.extra, ...account },
+          extra: { ...report.extra, ...account, ...(trackRetry && report.retry_id ? { retry_id: report.retry_id } : {}) },
           occurredAt: report.occurred_at,
         });
         persisted = true;

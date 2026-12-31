@@ -87,9 +87,10 @@ function bindSources(inherited: Source[] | undefined, values: unknown, depth: nu
   });
 }
 
-function buildRules(catalog: GalEffectsCatalog, manifest: unknown): Rules {
+function buildRules(catalog: GalEffectsCatalog, manifest: unknown, freeProjectCleanup = false): Rules {
   const rules = new Map<string, Set<GalPlan>>();
   const sharedProjects = new Map<string, Set<GalPlan>>();
+  const freeProjects = new Set<string>();
   const manifestPaths = new Map<string, Set<string>>();
   for (const path of normalizePackManifest(manifest).keys()) {
     if (path.startsWith("Previews/")) continue;
@@ -115,7 +116,12 @@ function buildRules(catalog: GalEffectsCatalog, manifest: unknown): Rules {
     const parts = customFolder ? ["_Files", ...folder(customFolder), path.at(-1)!] : path;
     if (!parts.every(validSegment)) return;
     const key = galSourcePath(`Assets/${parts.join("/")}`);
-    if (key) restrict(target, key, plans);
+    if (!key) return;
+    restrict(target, key, plans);
+    // Only a Free card actually resolved to this project qualifies. A free
+    // MOGRT in a folder with a paid group project must not open that project.
+    if (freeProjectCleanup && catalog.host === "PR" && target === rules &&
+        plans.has("free") && /\.prproj$/i.test(key)) freeProjects.add(key);
   }
 
   function addNamed(path: string[], item: Fields, args: Fields, sources: Source[] | undefined) {
@@ -236,24 +242,28 @@ function buildRules(catalog: GalEffectsCatalog, manifest: unknown): Rules {
   for (const [path, plans] of sharedProjects) {
     if (rules.has(path)) restrict(rules, path, plans);
   }
+  // Gal Free imports the complete file and removes paid sequences in Premiere.
+  // The download itself includes those sequences, even after panel cleanup.
+  for (const path of freeProjects) rules.get(path)?.add("free");
   return rules;
 }
 
-const cachedRules = new Map<GalEffectsHost, { catalogEtag: string; manifestEtag: string; rules: Rules }>();
+const cachedRules = new Map<string, { catalogEtag: string; manifestEtag: string; rules: Rules }>();
 
 export async function loadGalSourceRules(
   host: GalEffectsHost,
-  opts: { fresh?: boolean; manifest?: GalEffectsAssetsManifest } = {},
+  opts: { fresh?: boolean; manifest?: GalEffectsAssetsManifest; freeProjectCleanup?: boolean } = {},
 ): Promise<Rules | null> {
   const [catalog, manifest] = await Promise.all([
     loadGalEffectsCatalog(host, opts),
     opts.manifest ? { ok: true as const, data: opts.manifest } : loadGalEffectsAssetsManifest(host, opts),
   ]);
   if (!catalog.ok || !catalog.data.catalog_key.toLowerCase().endsWith(".gal") || !manifest.ok) return null;
-  const cached = cachedRules.get(host);
+  const cacheKey = host === "PR" && opts.freeProjectCleanup ? "PR:free-cleanup" : host;
+  const cached = cachedRules.get(cacheKey);
   if (cached?.catalogEtag === catalog.data.etag && cached.manifestEtag === manifest.data.etag) return cached.rules;
-  const rules = buildRules(catalog.data, manifest.data.manifest);
-  cachedRules.set(host, { catalogEtag: catalog.data.etag, manifestEtag: manifest.data.etag, rules });
+  const rules = buildRules(catalog.data, manifest.data.manifest, opts.freeProjectCleanup);
+  cachedRules.set(cacheKey, { catalogEtag: catalog.data.etag, manifestEtag: manifest.data.etag, rules });
   return rules;
 }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveCepBearerUser } from "@/lib/cep-auth";
+import { GAL_CEP_CLIENT } from "@/lib/cep-client-registry";
 import { galSourcePath, loadGalSourceRules, resolveGalPlan } from "@/lib/gal-effects-access";
 import { withDownloadActivity } from "@/lib/user-activity";
 import {
@@ -38,8 +39,11 @@ export async function GET(req: NextRequest) {
       resourceId: `${host}:${pathParam}`, resourceName: pathParam,
       source: "extension", deviceId: user.deviceId, details: { client: user.client, host },
     }, async (activity) => {
+      // Older panels import every sequence. Keep their existing file policy.
+      const freeProjectCleanup = user.client === GAL_CEP_CLIENT && host === "PR" &&
+        /\.prproj$/i.test(pathParam) && req.nextUrl.searchParams.get("sequence_cleanup") === "1";
       const [rules, plan] = await Promise.all([
-        loadGalSourceRules(host, { fresh: true }), resolveGalPlan(user.id, host),
+        loadGalSourceRules(host, { fresh: true, freeProjectCleanup }), resolveGalPlan(user.id, host),
       ]);
       if (!rules) {
         return NextResponse.json({ error: "CATALOG_UNAVAILABLE" }, {
